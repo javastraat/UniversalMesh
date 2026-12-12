@@ -1,3 +1,7 @@
+![Imagined by a human, created by AI — Gemini & Antigravity](https://img.shields.io/badge/Imagined_by_a_human-Created_by_AI_(Gemini_%26_Antigravity)-4285F4?style=for-the-badge&logo=google-gemini&logoColor=white)
+
+> *Imagined by a human, created by AI — built with **Gemini** & **Antigravity**.*
+
 ## Need a GUI and more examples?
 **For more examples (LilyGO, ESP32, ESP8266, etc.) please check out https://github.com/javastraat/UniversalMesh-Gui**
 

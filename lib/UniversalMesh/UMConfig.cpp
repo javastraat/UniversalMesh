@@ -79,6 +79,7 @@ void UMConfig::sanitize(UMNodeConfig& cfg) {
   cfg.channel[sizeof(cfg.channel) - 1] = '\0';
   cfg.salt[sizeof(cfg.salt) - 1] = '\0';
   cfg.nodeName[sizeof(cfg.nodeName) - 1] = '\0';
+  cfg.preferredWijkMac[sizeof(cfg.preferredWijkMac) - 1] = '\0';
   cfg.callsign[sizeof(cfg.callsign) - 1] = '\0';
   cfg.webUser[sizeof(cfg.webUser) - 1] = '\0';
   cfg.webPass[sizeof(cfg.webPass) - 1] = '\0';
@@ -171,6 +172,7 @@ bool UMConfig::load() {
   getStr("channel", UM_DEFAULT_CHANNEL, _cfg.channel, sizeof(_cfg.channel));
   getStr("salt", UM_DEFAULT_SALT, _cfg.salt, sizeof(_cfg.salt));
   getStr("nname", UM_DEFAULT_NODE_NAME, _cfg.nodeName, sizeof(_cfg.nodeName));
+  getStr("pwijk", "", _cfg.preferredWijkMac, sizeof(_cfg.preferredWijkMac));
   getStr("callsign", UM_DEFAULT_CALLSIGN, _cfg.callsign, sizeof(_cfg.callsign));
   getStr("wuser", UM_DEFAULT_WEB_USER, _cfg.webUser, sizeof(_cfg.webUser));
   getStr("wpass", UM_DEFAULT_WEB_PASS, _cfg.webPass, sizeof(_cfg.webPass));
@@ -232,6 +234,7 @@ bool UMConfig::save() {
   prefs.putString("channel", _cfg.channel);
   prefs.putString("salt", _cfg.salt);
   prefs.putString("nname", _cfg.nodeName);
+  prefs.putString("pwijk", _cfg.preferredWijkMac);
   prefs.putString("callsign", _cfg.callsign);
   prefs.putString("wuser", _cfg.webUser);
   prefs.putString("wpass", _cfg.webPass);

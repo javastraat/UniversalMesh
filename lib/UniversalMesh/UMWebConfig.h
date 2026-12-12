@@ -49,13 +49,14 @@ struct UMChatMessage {
   char     text[140];
 };
 
-using UMWebStatusProvider  = void (*)(UMWebStatusSnapshot* out);
-using UMWebChatSendHandler = bool (*)(const char* channelId,
-                                      const uint8_t targetWijkMac[6],
-                                      const uint8_t targetClientMac[6],
-                                      const char* text,
-                                      bool emergency112);
-using UMWebDiscoverHandler = bool (*)();
+using UMWebStatusProvider      = void (*)(UMWebStatusSnapshot* out);
+using UMWebChatSendHandler     = bool (*)(const char* channelId,
+                                          const uint8_t targetWijkMac[6],
+                                          const uint8_t targetClientMac[6],
+                                          const char* text,
+                                          bool emergency112);
+using UMWebDiscoverHandler     = bool (*)();
+using UMWebRegisterWijkHandler = bool (*)(const uint8_t wijkMac[6], bool savePreferred);
 
 /**
  * @brief Lightweight, zero-CDN Tabbed Web-UI & Captive Portal:
@@ -81,8 +82,10 @@ class UMWebConfig {
     void setStatusProvider(UMWebStatusProvider provider) { _statusProvider = provider; }
     void setChatSendHandler(UMWebChatSendHandler handler) { _chatSendHandler = handler; }
     void setWijkDirectory(const WijkDirectory* dir) { _wijkDir = dir; }
+    void setLocalWijkDirectory(const WijkDirectory* dir) { _localWijkDir = dir; }
     void setClientDirectory(const ClientDirectory* dir) { _clientDir = dir; }
     void setDiscoverHandler(UMWebDiscoverHandler handler) { _discoverHandler = handler; }
+    void setRegisterWijkHandler(UMWebRegisterWijkHandler handler) { _registerWijkHandler = handler; }
     void setLocalMac(const uint8_t mac[6]) { umMacCopy(_localMac, mac); }
 
     void addChatMessage(const char* channelId, const char* sender,
@@ -110,11 +113,13 @@ class UMWebConfig {
     uint32_t               _timeoutMs;
     char                   _apSsid[32];
     uint8_t                _localMac[6];
-    UMWebStatusProvider    _statusProvider;
-    UMWebChatSendHandler   _chatSendHandler;
-    UMWebDiscoverHandler   _discoverHandler;
-    const WijkDirectory*   _wijkDir;
-    const ClientDirectory* _clientDir;
+    UMWebStatusProvider      _statusProvider;
+    UMWebChatSendHandler     _chatSendHandler;
+    UMWebDiscoverHandler     _discoverHandler;
+    UMWebRegisterWijkHandler _registerWijkHandler;
+    const WijkDirectory*     _wijkDir;
+    const WijkDirectory*     _localWijkDir;
+    const ClientDirectory*   _clientDir;
 
     UMChatMessage          _chatLog[CHAT_CAPACITY];
     size_t                 _chatWriteIdx;
@@ -129,6 +134,7 @@ class UMWebConfig {
     void handleChatGet();
     void handleChatPost();
     void handleDiscoverPost();
+    void handleRegisterWijkPost();
     void handleSave();
     void handleReset();
     void handleReboot();

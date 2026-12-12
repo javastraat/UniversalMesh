@@ -27,6 +27,7 @@ struct UMNodeConfig {
   char          channel[32];          // Active primary channel (default "1")
   char          salt[32];             // Active primary channel salt
   char          nodeName[24];         // Friendly human-readable label for this Wijk or Client
+  char          preferredWijkMac[18]; // Client only: optional pinned Home Wijk MAC ("AA:BB:CC:DD:EE:FF" or "")
   float         latitude;             // WGS84 latitude (-90..90)
   float         longitude;            // WGS84 longitude (-180..180)
   char          callsign[16];         // Amateur radio callsign (433 MHz HAM_MODE)

@@ -115,10 +115,15 @@ class UniversalMesh {
     const UMCryptoChannel& emergency112Channel() const { return _channels[1]; }
     const UMCryptoChannel& activeChannel() const { return _activeChannel; }
 
-    // --- Client Registration & Periodic Wijk Discovery (every 5 minutes, with lat/lon) ---
+    // --- Client Registration, Local Wijk Scan & Periodic Wijk Discovery (with 2-hop routes) ---
+    bool scanLocalWijks();
     bool registerWithLocalWijk();
+    bool registerWithWijk(const uint8_t wijkMac[6]);
+    void setPreferredWijkMac(const uint8_t wijkMac[6]);
+    const uint8_t* preferredWijkMac() const { return _preferredWijkMac; }
     bool triggerWijkDiscovery();
     const WijkDirectory& wijkDirectory() const { return _wijkDir; }
+    const WijkDirectory& localWijkDirectory() const { return _localWijkDir; }
     const ClientDirectory& clientDirectory() const { return _clientDir; }
     float latitude() const { return _latitude; }
     float longitude() const { return _longitude; }
@@ -170,11 +175,14 @@ class UniversalMesh {
     UMCryptoChannel       _channels[UM_MAX_CHANNELS]; // 0="1", 1="112", 2..4=custom
     UMCryptoChannel       _activeChannel;
     WijkDirectory         _wijkDir;
+    WijkDirectory         _localWijkDir;
     ClientDirectory       _clientDir;
     uint8_t               _homeWijkMac[6];
+    uint8_t               _preferredWijkMac[6];
     char                  _nodeName[24];
     char                  _homeWijkName[20];
     bool                  _registeredWithWijk;
+    bool                  _initialLocalScanDone;
     uint8_t               _maxLoRaHops;
     uint8_t               _loraBand;
     float                 _latitude;
@@ -194,6 +202,7 @@ class UniversalMesh {
     unsigned long         _beginMs;
     unsigned long         _lastWijkDiscoveryMs;
     unsigned long         _lastClientRegMs;
+    unsigned long         _lastTxDrainMs;
     bool                  _initialWijkDiscoveryDone;
     uint8_t               _meshKey[16];
     bool                  _meshKeySet;
@@ -206,12 +215,14 @@ class UniversalMesh {
 #endif
 
     static void transportRecvWrapper(const uint8_t* data, size_t len, const uint8_t* senderMac, int16_t rssi, void* ctx);
-    void handleTransportReceive(const uint8_t* mac, const uint8_t* data, size_t len);
+    void handleTransportReceive(const uint8_t* mac, const uint8_t* data, size_t len, int16_t rssi);
     void handleLegacyV1Receive(const uint8_t* mac, const uint8_t* data, size_t len);
-    void handleV2Receive(const uint8_t* mac, const uint8_t* data, size_t len);
-    void handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uint8_t* payload, size_t len);
+    void handleV2Receive(const uint8_t* mac, const uint8_t* data, size_t len, int16_t rssi);
+    void handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, int16_t rssi);
     void handleClientRegReq(const MeshPacketV2* pkt, const uint8_t* payload, size_t len);
-    void handleClientRegAck(const MeshPacketV2* pkt, const uint8_t* payload, size_t len);
+    void handleClientRegAck(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, int16_t rssi);
+    void handleLocalWijkScan(const MeshPacketV2* pkt);
+    void handleLocalWijkAnnounce(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, int16_t rssi);
     void shareKnownWijksWithLocalClient(const uint8_t clientMac[6]);
     void recordPublicChannelMessage(const char* fromLabel, const uint8_t* payload, size_t len);
     bool sendWijkBeacon(uint8_t payloadType);

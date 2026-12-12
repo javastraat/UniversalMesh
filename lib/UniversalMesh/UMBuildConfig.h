@@ -9,7 +9,7 @@
 #endif
 
 // --- VERSION ---
-#define UM_VERSION "2.0.0-beta.1"
+#define UM_VERSION "2.0.0-beta.2"
 #define UM_VERSION_MAJOR 2
 #define UM_VERSION_MINOR 0
 #define UM_VERSION_PATCH 0
@@ -135,6 +135,14 @@
 
 #ifndef UM_MAX_KNOWN_WIJKS
   #define UM_MAX_KNOWN_WIJKS 32
+#endif
+
+#ifndef UM_MAX_LOCAL_WIJKS
+  #define UM_MAX_LOCAL_WIJKS 8
+#endif
+
+#ifndef UM_MAX_ROUTE_HOPS
+  #define UM_MAX_ROUTE_HOPS 3
 #endif
 
 #ifndef UM_MAX_ACTIVE_CLIENTS

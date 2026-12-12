@@ -85,7 +85,7 @@ uint32_t DutyCycleTracker::estimateAirtimeMs(size_t payloadBytes, uint8_t sf, fl
 // WTWRouter (Telephone-Style MAC Prefix Routing)
 // ============================================================================
 
-WTWRouter::WTWRouter() {
+WTWRouter::WTWRouter() : _wijkDir(nullptr) {
   UMConfig::loadDefaults(_cfg);
   umMacSetZero(_localWijkMac);
   _public1 = UMCrypto::createPublic1Channel();
@@ -94,11 +94,14 @@ WTWRouter::WTWRouter() {
   memset(&_stats, 0, sizeof(_stats));
 }
 
-void WTWRouter::begin(const UMNodeConfig& cfg, const uint8_t localWijkMac[6], const UMCryptoChannel& activeChannel) {
+void WTWRouter::begin(const UMNodeConfig& cfg, const uint8_t localWijkMac[6],
+                      const UMCryptoChannel& activeChannel,
+                      const WijkDirectory* wijkDir) {
   _cfg = cfg;
   UMConfig::sanitize(_cfg);
   umMacCopy(_localWijkMac, localWijkMac);
   _activeChannel = activeChannel;
+  _wijkDir = wijkDir;
   _public1 = UMCrypto::createPublic1Channel();
   _emergency112 = UMCrypto::createEmergency112Channel();
   _seenCache.clear();
@@ -144,9 +147,21 @@ bool WTWRouter::routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool f
   if (isEmergency) {
     umSetFlag(&outPkt, UM_FLAG_PRIORITY_EMERGENCY);
     umSetFlag(&outPkt, UM_FLAG_WTW_ROUTABLE);
-    umMacSetBroadcast(outPkt.targetWijkMac); // 112 ALWAYS broadcasts to all Wijks
+    umMacSetBroadcast(outPkt.targetWijkMac);  // 112 ALWAYS broadcasts to all Wijks
+    umMacSetBroadcast(outPkt.nextHopWijkMac); // All Wijks relay 112
   } else if (forceEscalation || hasRemotePrefix) {
     umSetFlag(&outPkt, UM_FLAG_WTW_ROUTABLE);
+    // Distance-Vector next-hop lookup:
+    // - Direct 1-hop Wijk -> nextHop = targetWijkMac (direct delivery)
+    // - Known 2..3-hop Wijk -> nextHop = route.nextHopMac (directed forwarding)
+    // - Unknown Wijk / Broadcast -> nextHop = FF:FF:FF:FF:FF:FF (controlled flood)
+    uint8_t resolvedNextHop[6];
+    if (!umMacIsBroadcast(outPkt.targetWijkMac) &&
+        _wijkDir && _wijkDir->resolveNextHop(outPkt.targetWijkMac, resolvedNextHop)) {
+      umMacCopy(outPkt.nextHopWijkMac, resolvedNextHop);
+    } else {
+      umMacSetBroadcast(outPkt.nextHopWijkMac);
+    }
   }
 
   bool hamMode = (_cfg.loraBand == 1);
@@ -272,25 +287,46 @@ bool WTWRouter::routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool r
   }
 
   // Multi-hop LoRa relay when addressed to another Wijk or broadcast (112 / discovery)
-  bool shouldRelayLoRa = !umMacEqual(pkt.targetWijkMac, _localWijkMac) &&
-                         umCanRelayLoRa(&pkt) &&
-                         (isEmergency || umHasFlag(&pkt, UM_FLAG_WTW_ROUTABLE));
-  if (shouldRelayLoRa) {
-    bool hamMode = (_cfg.loraBand == 1);
-    bool allowRelay = true;
-    if (hamMode && !umHasFlag(&pkt, UM_FLAG_UNENCRYPTED_HAM)) {
-      allowRelay = false;
-    }
-    if (!hamMode) {
-      uint32_t estAirtime = DutyCycleTracker::estimateAirtimeMs(umPacketV2WireSize(&pkt));
-      if (!_dutyTracker.canTransmit(nowMs, estAirtime, isEmergency)) {
+  bool wantsRelay = !umMacEqual(pkt.targetWijkMac, _localWijkMac) &&
+                    umCanRelayLoRa(&pkt) &&
+                    (isEmergency || umHasFlag(&pkt, UM_FLAG_WTW_ROUTABLE));
+  bool shouldRelayLoRa = false;
+  if (wantsRelay) {
+    // Directed Next-Hop Filter: if another Wijk was explicitly chosen as next hop, stay silent!
+    bool addressedToOtherHop = !isEmergency &&
+                               !umMacIsZero(pkt.nextHopWijkMac) &&
+                               !umMacIsBroadcast(pkt.nextHopWijkMac) &&
+                               !umMacEqual(pkt.nextHopWijkMac, _localWijkMac);
+    if (addressedToOtherHop) {
+      _stats.droppedNotNextHop++;
+    } else {
+      bool hamMode = (_cfg.loraBand == 1);
+      bool allowRelay = true;
+      if (hamMode && !umHasFlag(&pkt, UM_FLAG_UNENCRYPTED_HAM)) {
         allowRelay = false;
       }
-    }
-    if (allowRelay) {
-      MeshPacketV2 relayPkt = pkt;
-      umIncrementHopCount(&relayPkt);
-      _loraTxQueue.push(relayPkt, nowMs, true, hamMode);
+      if (!hamMode) {
+        uint32_t estAirtime = DutyCycleTracker::estimateAirtimeMs(umPacketV2WireSize(&pkt));
+        if (!_dutyTracker.canTransmit(nowMs, estAirtime, isEmergency)) {
+          allowRelay = false;
+        }
+      }
+      if (allowRelay) {
+        MeshPacketV2 relayPkt = pkt;
+        umIncrementHopCount(&relayPkt);
+        // Resolve the next hop from THIS Wijk's own routing table (direct delivery or next hop!)
+        uint8_t nextHop[6];
+        if (!isEmergency && !umMacIsBroadcast(relayPkt.targetWijkMac) &&
+            _wijkDir && _wijkDir->resolveNextHop(relayPkt.targetWijkMac, nextHop)) {
+          umMacCopy(relayPkt.nextHopWijkMac, nextHop);
+        } else {
+          umMacSetBroadcast(relayPkt.nextHopWijkMac);
+        }
+        if (_loraTxQueue.push(relayPkt, nowMs, true, hamMode)) {
+          _stats.relayedLoRa++;
+          shouldRelayLoRa = true;
+        }
+      }
     }
   }
 

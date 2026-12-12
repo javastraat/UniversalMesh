@@ -16,7 +16,9 @@ UMWebConfig::UMWebConfig()
     _statusProvider(nullptr),
     _chatSendHandler(nullptr),
     _discoverHandler(nullptr),
+    _registerWijkHandler(nullptr),
     _wijkDir(nullptr),
+    _localWijkDir(nullptr),
     _clientDir(nullptr),
     _chatWriteIdx(0),
     _chatCount(0),
@@ -125,6 +127,7 @@ void UMWebConfig::registerRoutes() {
   _server.on("/chat", HTTP_GET, [this]() { handleChatGet(); });
   _server.on("/chat", HTTP_POST, [this]() { handleChatPost(); });
   _server.on("/discover", HTTP_POST, [this]() { handleDiscoverPost(); });
+  _server.on("/register_wijk", HTTP_POST, [this]() { handleRegisterWijkPost(); });
   _server.on("/save", HTTP_POST, [this]() { handleSave(); });
   _server.on("/reset", HTTP_POST, [this]() { handleReset(); });
   _server.on("/reboot", HTTP_POST, [this]() { handleReboot(); });
@@ -315,15 +318,22 @@ String UMWebConfig::buildStatusHtml() {
   html += F("<div class='card pub'><h2>Channel 1 (Public) — Last Message</h2>"
             "<div id='pubbox' class='mono'>No public message yet.</div></div>");
 
-  // 3. Active Registered Clients (shown on Coordinators/Gateways)
+  // 3. Active Registered Clients (Coordinators/Gateways) OR Local Wijk Registration Picker (Clients)
   if (cfg.role != 0) {
     html += F("<div class='card'><h2>Active Registered Clients (Last 25)</h2>"
               "<div id='clientbox'><small style='color:#8b949e'>No clients registered yet.</small></div></div>");
+  } else {
+    html += F("<div class='card'><div class='row' style='justify-content:space-between;margin-bottom:6px'>"
+              "<h2 style='margin:0'>Local Wijks — Register Client</h2>"
+              "<div class='row' style='gap:4px'>"
+              "<button type='button' class='btn-s' style='margin:0;padding:5px 9px;font-size:.8rem' onclick='discoverNow()'>Scan Local</button>"
+              "<button type='button' class='btn-s' style='margin:0;padding:5px 9px;font-size:.8rem' onclick='regWijk(\"\")'>Auto</button>"
+              "</div></div><div id='localwijkbox'><small style='color:#8b949e'>Scanning local ESP-NOW Wijks...</small></div></div>");
   }
 
-  // 4. Discovered Wijks Card
+  // 4. Discovered Wijks & 2-Hop Routes Card
   html += F("<div class='card'><div class='row' style='justify-content:space-between;margin-bottom:6px'>"
-            "<h2 style='margin:0'>Known Wijk Prefixes (5m Discovery)</h2>"
+            "<h2 style='margin:0'>Known Wijk Routes (1–3 Hops)</h2>"
             "<button type='button' class='btn-s' style='margin:0;padding:5px 10px;font-size:.8rem' onclick='discoverNow()'>Discover / Refresh</button>"
             "</div><div id='wijkbox'>No neighbor Wijks discovered yet.</div></div>");
 
@@ -346,8 +356,10 @@ String UMWebConfig::buildStatusHtml() {
               "<label style='margin:0'>Wijk Prefix (Dial)<select id='twSel' name='targetWijk'>"
               "<option value='00:00:00:00:00:00'>Local Wijk Only (no prefix)</option>"
               "<option value='FF:FF:FF:FF:FF:FF'>All Wijks (Broadcast)</option>"
+              "<option value='CUSTOM'>Custom Wijk MAC (Manual)...</option>"
               "</select></label></div>"
               "<div class='row' style='margin-bottom:6px'>"
+              "<input type='text' id='twManual' maxlength='17' placeholder='Manual Target Wijk MAC (e.g. 24:0A:C4:F7:D7:4C)' style='display:none;flex:1'>"
               "<input type='text' id='tc' name='targetClient' list='clientList' maxlength='17' placeholder='Optional Target Client MAC (blank = Wijk / All)' style='flex:1'>"
               "<datalist id='clientList'></datalist>"
               "</div>"
@@ -361,16 +373,23 @@ String UMWebConfig::buildStatusHtml() {
   // Live auto-refresh script (zero CDN)
   html += F("<script>"
             "function esc(s){return String(s).replace(/[&<>\"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));}"
+            "function shortMac(m){return m&&m.length>=17?m.slice(9):m;}"
             "function syncWijkDropdown(wijks){"
             "const sel=document.getElementById('twSel');if(!sel)return;"
             "const cur=sel.value;"
             "const opts=[{v:'00:00:00:00:00:00',t:'Local Wijk Only (no prefix)'}];"
-            "(wijks||[]).forEach(w=>opts.push({v:w.wijkMac,t:w.wijkMac+(w.name?(' ('+w.name+')'):'')}));"
+            "(wijks||[]).forEach(w=>{"
+            "const via=(w.hops>1&&w.nextHopMac)?(' via '+shortMac(w.nextHopMac)):'';"
+            "opts.push({v:w.wijkMac,t:w.wijkMac+(w.name?(' ('+w.name+', '+w.hops+'h'+via+')'):(' ('+w.hops+'h'+via+')'))});});"
             "opts.push({v:'FF:FF:FF:FF:FF:FF',t:'All Wijks (Broadcast)'});"
+            "opts.push({v:'CUSTOM',t:'Custom Wijk MAC (Manual)...'});"
             "const sig=opts.map(o=>o.v+'|'+o.t).join(';');"
             "if(sel.dataset.sig===sig)return;sel.dataset.sig=sig;"
             "sel.innerHTML=opts.map(o=>'<option value=\"'+esc(o.v)+'\">'+esc(o.t)+'</option>').join('');"
             "if(opts.some(o=>o.v===cur))sel.value=cur;}"
+            "async function regWijk(mac){"
+            "const fd=new URLSearchParams();fd.set('wijkMac',mac);fd.set('save','1');"
+            "await fetch('/register_wijk',{method:'POST',body:fd});setTimeout(loadStatus,1200);}"
             "async function loadStatus(){"
             "try{const r=await fetch('/status');const d=await r.json();"
             "const idLine=(d.role===0)"
@@ -383,6 +402,12 @@ String UMWebConfig::buildStatusHtml() {
             "+'<b>Last Event:</b> '+esc(d.lastEvent)+' &nbsp;<a href=\"/status\" style=\"color:#58a6ff\">[JSON]</a>';"
             "const pub=d.lastPublicMsg?('<b>['+esc(d.lastPublicFrom||'?')+']</b> '+esc(d.lastPublicMsg)):'No Channel 1 message yet.';"
             "document.getElementById('pubbox').innerHTML=pub;"
+            "const lb=document.getElementById('localwijkbox');"
+            "if(lb){if(!d.localWijks||!d.localWijks.length){lb.innerHTML='<small style=\"color:#8b949e\">No local Wijks heard on ESP-NOW yet. Click Scan Local.</small>';}"
+            "else{lb.innerHTML='<table><tr><th>Local Wijk MAC</th><th>Name</th><th>Clients</th><th>Action</th></tr>'+d.localWijks.map(w=>{"
+            "const cur=(d.registered&&d.homeWijkMac===w.wijkMac);"
+            "const btn=cur?'<b style=\"color:#3fb950\">Registered</b>':'<button type=\"button\" class=\"btn-b\" style=\"margin:0;padding:4px 8px;font-size:.78rem\" onclick=\"regWijk(\\''+esc(w.wijkMac)+'\\')\">Register</button>';"
+            "return '<tr><td class=\"mono\"><b>'+esc(w.wijkMac)+'</b></td><td>'+esc(w.name||'-')+'</td><td>'+w.clients+'</td><td>'+btn+'</td></tr>';}).join('')+'</table>';}}"
             "const cb=document.getElementById('clientbox');"
             "if(cb){if(!d.activeClients||!d.activeClients.length){cb.innerHTML='<small style=\"color:#8b949e\">No clients registered yet.</small>';}"
             "else{cb.innerHTML='<table><tr><th>Client MAC</th><th>Name</th><th>Msgs</th><th>Age</th></tr>'+d.activeClients.map(c=>"
@@ -391,17 +416,20 @@ String UMWebConfig::buildStatusHtml() {
             "if(dl&&d.activeClients){dl.innerHTML=d.activeClients.map(c=>'<option value=\"'+esc(c.mac)+'\">'+esc(c.name||c.mac)+'</option>').join('');}"
             "const wb=document.getElementById('wijkbox');"
             "if(!d.knownWijks||!d.knownWijks.length){wb.innerHTML='<small style=\"color:#8b949e\">No neighbor Wijks responded yet.</small>';}"
-            "else{wb.innerHTML='<table><tr><th>Wijk Prefix (MAC)</th><th>Name</th><th>Lat, Lon</th><th>Clients</th><th>Hops</th><th>Age</th></tr>'+d.knownWijks.map(w=>"
-            "'<tr><td class=\"mono\"><b>'+esc(w.wijkMac)+'</b></td><td>'+esc(w.name||'-')+'</td><td>'+w.lat.toFixed(4)+', '+w.lon.toFixed(4)+'</td><td>'+w.clients+'</td><td>'+w.hops+'</td><td>'+w.ageSec+'s</td></tr>').join('')+'</table>';}"
+            "else{wb.innerHTML='<table><tr><th>Wijk Prefix (MAC)</th><th>Name</th><th>Route</th><th>Clients</th><th>Age</th></tr>'+d.knownWijks.map(w=>{"
+            "const rt=(w.hops<=1)?'Direct (1h)':(w.hops+'h via '+shortMac(w.nextHopMac||'?'));"
+            "return '<tr><td class=\"mono\"><b>'+esc(w.wijkMac)+'</b></td><td>'+esc(w.name||'-')+'</td><td class=\"mono\">'+esc(rt)+'</td><td>'+w.clients+'</td><td>'+w.ageSec+'s</td></tr>';}).join('')+'</table>';}"
             "syncWijkDropdown(d.knownWijks);"
             "}catch(e){}}"
             "async function discoverNow(){await fetch('/discover',{method:'POST'});setTimeout(loadStatus,1200);}");
 
   if (_chatSendHandler) {
     html += F("document.getElementById('chSel').addEventListener('change',e=>{"
-              "const tw=document.getElementById('twSel');"
-              "if(e.target.value==='112'){tw.value='FF:FF:FF:FF:FF:FF';tw.disabled=true;}"
-              "else{tw.disabled=false;}});"
+              "const tw=document.getElementById('twSel');const tm=document.getElementById('twManual');"
+              "if(e.target.value==='112'){tw.value='FF:FF:FF:FF:FF:FF';tw.disabled=true;tm.style.display='none';}"
+              "else{tw.disabled=false;tm.style.display=(tw.value==='CUSTOM')?'block':'none';}});"
+              "document.getElementById('twSel').addEventListener('change',e=>{"
+              "document.getElementById('twManual').style.display=(e.target.value==='CUSTOM')?'block':'none';});"
               "async function loadChat(){"
               "try{const r=await fetch('/chat');const d=await r.json();const box=document.getElementById('chatlog');"
               "if(!d.messages.length){box.innerHTML='<small style=\"color:#8b949e\">No messages yet.</small>';return;}"
@@ -414,15 +442,16 @@ String UMWebConfig::buildStatusHtml() {
               "async function postChat(msg){"
               "const fd=new URLSearchParams();"
               "const ch=document.getElementById('chSel').value;"
-              "fd.set('channel',ch);fd.set('msg',msg);"
-              "fd.set('targetWijk',ch==='112'?'FF:FF:FF:FF:FF:FF':document.getElementById('twSel').value);"
+              "const twSel=document.getElementById('twSel').value;"
+              "const twVal=(ch==='112')?'FF:FF:FF:FF:FF:FF':((twSel==='CUSTOM')?document.getElementById('twManual').value.trim():twSel);"
+              "fd.set('channel',ch);fd.set('msg',msg);fd.set('targetWijk',twVal||'00:00:00:00:00:00');"
               "const tc=document.getElementById('tc').value.trim();if(tc)fd.set('targetClient',tc);"
               "if(ch==='112')fd.set('emergency','1');"
               "await fetch('/chat',{method:'POST',body:fd});await loadChat();await loadStatus();}"
               "document.getElementById('chatform').addEventListener('submit',async e=>{"
               "e.preventDefault();const inp=document.getElementById('cm');if(!inp.value.trim())return;"
               "const t=inp.value.trim();inp.value='';await postChat(t);});"
-              "function sendPing(){const tw=document.getElementById('twSel');const lbl=tw.options[tw.selectedIndex]?.text||'Local';postChat('PING -> '+lbl);}"
+              "function sendPing(){const tw=document.getElementById('twSel');const lbl=(tw.value==='CUSTOM')?document.getElementById('twManual').value.trim():(tw.options[tw.selectedIndex]?.text||'Local');postChat('PING -> '+lbl);}"
               "loadChat();setInterval(loadChat,2000);");
   }
 
@@ -447,6 +476,9 @@ String UMWebConfig::buildConfigHtml(const char* statusMsg) {
   html += "<label>" + String(cfg.role == 0 ? "Client ID (Hardware MAC)" : "Wijk ID (Coordinator MAC)") +
           "<input type='text' class='mono' value='" + String(macStr) + "' readonly></label>";
   html += "<label>Friendly Name (Wijk / Client Label)<input type='text' name='nodeName' maxlength='23' value='" + htmlEscape(cfg.nodeName) + "' required></label>";
+  if (cfg.role == 0) {
+    html += "<label>Preferred Home Wijk MAC (blank = auto-select)<input type='text' class='mono' name='prefWijk' maxlength='17' placeholder='AA:BB:CC:DD:EE:FF' value='" + htmlEscape(cfg.preferredWijkMac) + "'></label>";
+  }
   html += F("<div class='grid2'>");
   html += "<label>Latitude<input type='text' name='lat' value='" + String(cfg.latitude, 6) + "'></label>";
   html += "<label>Longitude<input type='text' name='lon' value='" + String(cfg.longitude, 6) + "'></label>";
@@ -528,6 +560,7 @@ void UMWebConfig::handleStatusJson() {
   json += "\"myMac\":\"" + jsonEscape(myMac) + "\",";
   json += "\"homeWijkMac\":\"" + jsonEscape(st.homeWijkMacStr ? st.homeWijkMacStr : "") + "\",";
   json += "\"homeWijkName\":\"" + jsonEscape(st.homeWijkName ? st.homeWijkName : "") + "\",";
+  json += "\"preferredWijkMac\":\"" + jsonEscape(cfg.preferredWijkMac) + "\",";
   json += "\"registered\":" + String(st.registered ? "true" : "false") + ",";
   json += "\"activeClientCount\":" + String((unsigned)activeClients) + ",";
   json += "\"channel\":\"" + jsonEscape(cfg.channel) + "\",";
@@ -571,23 +604,44 @@ void UMWebConfig::handleStatusJson() {
   }
   json += "],";
 
+  json += "\"localWijks\":[";
+  if (_localWijkDir) {
+    for (size_t i = 0; i < _localWijkDir->count(); i++) {
+      const UMWijkEntry* e = _localWijkDir->at(i);
+      if (!e) continue;
+      if (i > 0) json += ",";
+      char wMac[18];
+      umMacToString(e->wijkMac, wMac);
+      uint32_t ageSec = (uint32_t)(now - e->lastSeenMs) / 1000UL;
+      json += "{\"wijkMac\":\"" + String(wMac) + "\"" +
+              ",\"name\":\"" + jsonEscape(e->wijkName) + "\"" +
+              ",\"clients\":" + String((unsigned)e->clientCount) +
+              ",\"rssi\":" + String((int)e->rssi) +
+              ",\"ageSec\":" + String((unsigned long)ageSec) + "}";
+    }
+  }
+  json += "],";
+
   json += "\"knownWijks\":[";
   if (_wijkDir) {
     for (size_t i = 0; i < _wijkDir->count(); i++) {
       const UMWijkEntry* e = _wijkDir->at(i);
       if (!e) continue;
       if (i > 0) json += ",";
-      char wMac[18];
+      char wMac[18], nhMac[18];
       umMacToString(e->wijkMac, wMac);
+      umMacToString(e->nextHopMac, nhMac);
       const char* rLbl = (e->role == 2) ? "WTW-GW" : ((e->role == 1) ? "COORD" : "NODE");
       uint32_t ageSec = (uint32_t)(now - e->lastSeenMs) / 1000UL;
       json += "{\"wijkMac\":\"" + String(wMac) + "\"" +
+              ",\"nextHopMac\":\"" + String(nhMac) + "\"" +
               ",\"name\":\"" + jsonEscape(e->wijkName) + "\"" +
               ",\"lat\":" + String(e->latitude(), 6) +
               ",\"lon\":" + String(e->longitude(), 6) +
               ",\"role\":\"" + String(rLbl) + "\"" +
               ",\"clients\":" + String((unsigned)e->clientCount) +
               ",\"hops\":" + String((unsigned)e->hops) +
+              ",\"rssi\":" + String((int)e->rssi) +
               ",\"ageSec\":" + String((unsigned long)ageSec) + "}";
     }
   }
@@ -684,6 +738,24 @@ void UMWebConfig::handleDiscoverPost() {
   _server.send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
+void UMWebConfig::handleRegisterWijkPost() {
+  if (!_registerWijkHandler) {
+    _server.send(400, "application/json", "{\"ok\":false,\"error\":\"unsupported\"}");
+    return;
+  }
+  uint8_t wijkMac[6] = {0};
+  if (_server.hasArg("wijkMac")) {
+    String wm = _server.arg("wijkMac");
+    wm.trim();
+    if (wm.length() > 0 && wm != "auto") {
+      umParseMacString(wm.c_str(), wijkMac);
+    }
+  }
+  bool savePref = _server.hasArg("save") && _server.arg("save") != "0";
+  bool ok = _registerWijkHandler(wijkMac, savePref);
+  _server.send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
+}
+
 void UMWebConfig::handleSave() {
   if (!requireAuth()) return;
   if (!_config) {
@@ -698,6 +770,17 @@ void UMWebConfig::handleSave() {
     if (nm.length() > 0) {
       strncpy(next.nodeName, nm.c_str(), sizeof(next.nodeName) - 1);
       next.nodeName[sizeof(next.nodeName) - 1] = '\0';
+    }
+  }
+  if (_server.hasArg("prefWijk")) {
+    String pw = _server.arg("prefWijk");
+    pw.trim();
+    pw.toUpperCase();
+    uint8_t parsed[6] = {0};
+    if (pw.length() > 0 && umParseMacString(pw.c_str(), parsed) && !umMacIsZero(parsed) && !umMacIsBroadcast(parsed)) {
+      umMacToString(parsed, next.preferredWijkMac);
+    } else {
+      next.preferredWijkMac[0] = '\0';
     }
   }
   if (_server.hasArg("lat")) {

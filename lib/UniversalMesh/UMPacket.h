@@ -38,6 +38,8 @@
 #define UM_PAYLOAD_WIJK_DISCOVERY_RESP  0x22
 #define UM_PAYLOAD_CLIENT_REG_REQ       0x23
 #define UM_PAYLOAD_CLIENT_REG_ACK       0x24
+#define UM_PAYLOAD_LOCAL_WIJK_SCAN      0x25
+#define UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE  0x26
 
 // --- V2 HEADER FLAGS (4-bit mask) ---
 #define UM_FLAG_NONE               0x00
@@ -133,18 +135,21 @@ struct __attribute__((packed)) MeshPacket {
   uint8_t  payload[UM_MAX_PAYLOAD_SIZE];
 };
 
-// --- V2 PACKET HEADER & WIRE FORMAT (36-byte header + up to 200-byte payload = 236 bytes) ---
-// Telephone-style addressing:
-//   originWijkMac = Home Coordinator MAC (00..00 if unregistered/local)
-//   targetWijkMac = Prefix Wijk MAC (00..00 = local Wijk only, FF..FF = all Wijks / 112)
-//   srcMac        = Originating Client/Coordinator MAC
-//   destMac       = Target Client MAC (FF..FF = Coordinator / all in target Wijk)
+// --- V2 PACKET HEADER & WIRE FORMAT (42-byte header + up to 200-byte payload = 242 bytes) ---
+// Fits ESP-NOW (<=250B) and LoRa FIFO with 12B HAM Callsign header (254B <= 255B).
+// Telephone-style MAC prefix & next-hop routing:
+//   originWijkMac  = Home Coordinator MAC (00..00 if unregistered/local)
+//   targetWijkMac  = Final Destination Wijk MAC (00..00 = local Wijk only, FF..FF = all Wijks / 112)
+//   nextHopWijkMac = Designated next-hop Wijk MAC over LoRa (FF..FF = broadcast/unknown flood)
+//   srcMac         = Originating Client/Coordinator MAC
+//   destMac        = Target Client MAC (FF..FF = Coordinator / all in target Wijk)
 struct __attribute__((packed)) MeshPacketV2 {
   uint8_t  versionFlags;      // Upper 4 bits: Version (2), Lower 4 bits: Flags
   uint16_t channelHash;       // 2-byte unencrypted hash for fast channel filtering
   uint32_t messageId;         // 4-byte UUID for deduplication
   uint8_t  originWijkMac[6];  // 6-byte Origin Wijk Coordinator MAC
-  uint8_t  targetWijkMac[6];  // 6-byte Destination Wijk prefix MAC (00..00 = local, FF..FF = all)
+  uint8_t  targetWijkMac[6];  // 6-byte Final Destination Wijk prefix MAC
+  uint8_t  nextHopWijkMac[6]; // 6-byte Next-Hop Wijk MAC (FF..FF = flood/broadcast)
   uint8_t  hops;              // Upper 4 bits: HopCount, Lower 4 bits: MaxHops
   uint8_t  payloadType;       // 1-byte payload type
   uint8_t  ttl;               // 1-byte local ESP-NOW hop limit
@@ -211,7 +216,8 @@ inline void umIncrementHopCount(MeshPacketV2* pkt) {
 inline void umInitPacketV2(MeshPacketV2* pkt, uint16_t channelHash, uint32_t messageId,
                            const uint8_t originWijkMac[6], const uint8_t targetWijkMac[6],
                            uint8_t maxHops, uint8_t payloadType,
-                           uint8_t flags = UM_FLAG_NONE, uint8_t ttl = 4) {
+                           uint8_t flags = UM_FLAG_NONE, uint8_t ttl = 4,
+                           const uint8_t nextHopWijkMac[6] = nullptr) {
   if (!pkt) return;
   memset(pkt, 0, sizeof(MeshPacketV2));
   pkt->versionFlags = umMakeVersionFlags(UM_PROTOCOL_VERSION_V2, flags);
@@ -219,6 +225,11 @@ inline void umInitPacketV2(MeshPacketV2* pkt, uint16_t channelHash, uint32_t mes
   pkt->messageId    = messageId;
   umMacCopy(pkt->originWijkMac, originWijkMac);
   umMacCopy(pkt->targetWijkMac, targetWijkMac);
+  if (nextHopWijkMac) {
+    umMacCopy(pkt->nextHopWijkMac, nextHopWijkMac);
+  } else {
+    umMacSetBroadcast(pkt->nextHopWijkMac); // Default: broadcast/flood unless router resolves next hop
+  }
   pkt->hops         = umMakeHops(0, maxHops);
   pkt->payloadType  = payloadType;
   pkt->ttl          = ttl;
@@ -243,7 +254,15 @@ inline bool umIsLegacyPacketV1(const uint8_t* data, size_t len) {
   return umGetVersion(data[0]) == UM_PROTOCOL_VERSION_V1;
 }
 
-// --- WIJK DISCOVERY BEACON PAYLOAD (42 bytes) ---
+// --- WIJK DISCOVERY BEACON PAYLOAD (42-byte base + optional 2-hop neighbor table) ---
+#define UM_BEACON_MAX_NEIGHBORS 6
+
+struct __attribute__((packed)) UMWijkNeighborAdv {
+  uint8_t wijkMac[6];    // Reachable neighbor Wijk MAC
+  uint8_t hops;          // Hop count from advertising Wijk (1 = direct, 2 = 2nd hop)
+  char    wijkName[12];  // Short friendly label
+};
+
 struct __attribute__((packed)) UMWijkBeaconPayload {
   uint8_t  wijkMac[6];   // Coordinator MAC = canonical Wijk ID
   int32_t  latE7;        // Latitude * 1e7
@@ -255,6 +274,18 @@ struct __attribute__((packed)) UMWijkBeaconPayload {
   uint32_t uptimeSec;
   char     wijkName[20]; // Friendly optional name (e.g. "Wijk-1")
 };
+
+// Extended beacon with up to 6 advertised neighbors (43 + 6*19 = 157 bytes <= 200B payload)
+struct __attribute__((packed)) UMWijkBeaconExtPayload {
+  UMWijkBeaconPayload base;
+  uint8_t             neighborCount;
+  UMWijkNeighborAdv   neighbors[UM_BEACON_MAX_NEIGHBORS];
+};
+
+inline size_t umWijkBeaconExtWireSize(uint8_t neighborCount) {
+  if (neighborCount > UM_BEACON_MAX_NEIGHBORS) neighborCount = UM_BEACON_MAX_NEIGHBORS;
+  return sizeof(UMWijkBeaconPayload) + 1 + (size_t)neighborCount * sizeof(UMWijkNeighborAdv);
+}
 
 // --- CLIENT REGISTRATION PAYLOAD (30 bytes) ---
 struct __attribute__((packed)) UMClientRegPayload {

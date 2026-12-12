@@ -1,5 +1,20 @@
 # UniversalMesh Release Notes
 
+## v2.0.0-beta.2 — Distance-Vector 2-Hop Routing, Next-Hop Forwarding & Explicit Client Wijk Registration
+
+### Highlights
+* **2-Hop Neighbor Sharing & Next-Hop Directed LoRa Forwarding (`UMPacket.h`, `WijkDirectory`, `WTWRouter`):**
+  * Added 6-byte `nextHopWijkMac` to `MeshPacketV2` (42-byte header + 200-byte payload = 242B <= 250B ESP-NOW, + 12B HAM header = 254B <= 255B LoRa FIFO).
+  * Extended Wijk Discovery beacons (`UMWijkBeaconExtPayload`) advertise up to 6 known neighbor Wijks (1-hop & 2-hop), building a 1–3 hop distance-vector routing table with split-horizon loop prevention and 12-minute stale route refresh.
+  * `WTWRouter` resolves `nextHopWijkMac` per hop: **direct delivery** for 1-hop known Wijks, **directed next-hop relay** for 2–3 hop Wijks (off-path Wijks stay silent, tracked via `droppedNotNextHop`), and **controlled fallback flood** (`FF..FF`) for unknown Wijks and `112` emergencies.
+* **Explicit Local Wijk Scan & Client Registration (`UniversalMesh`, `UMConfig`, `UMWebConfig`):**
+  * Added `UM_PAYLOAD_LOCAL_WIJK_SCAN` (`0x25`) & `UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE` (`0x26`) so clients discover all local ESP-NOW Wijks without binding prematurely.
+  * Added `registerWithWijk(wijkMac)`, `POST /register_wijk`, and NVS-persisted `preferredWijkMac` so clients can choose/switch their registered Wijk from the Web-UI or `/config` (with automatic registration when unpinned).
+  * Enhanced the Telephone Prefix Chat Dialer with hop/via route labels (e.g., `2h via F7:D4:C0`) and a **Custom Wijk MAC (Manual)** option to send to any undiscovered Wijk.
+* **Tests:** Expanded native test suite to **10/10 passing** (`test_distance_vector_2hop_and_next_hop_routing` verifies 4-Wijk multi-hop forwarding, off-path silence, and unknown-Wijk fallback flood).
+
+---
+
 ## v2.0.0-beta.1 — UniversalMesh-LoRaEx (MAC Prefix Dialing, Client Registry, 5 Channels, Strict LoRa WTW & `112`)
 
 ### Highlights

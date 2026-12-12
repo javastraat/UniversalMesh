@@ -72,7 +72,21 @@ static void fillClientStatus(UMWebStatusSnapshot* out) {
 }
 
 static bool handleClientDiscover() {
+  mesh.scanLocalWijks();
   return mesh.registerWithLocalWijk();
+}
+
+static bool handleClientRegisterWijk(const uint8_t wijkMac[6], bool savePreferred) {
+  if (savePreferred) {
+    UMNodeConfig next = umConfig.data();
+    if (wijkMac && !umMacIsZero(wijkMac) && !umMacIsBroadcast(wijkMac)) {
+      umMacToString(wijkMac, next.preferredWijkMac);
+    } else {
+      next.preferredWijkMac[0] = '\0';
+    }
+    umConfig.save(next);
+  }
+  return mesh.registerWithWijk(wijkMac);
 }
 #endif
 
@@ -116,7 +130,9 @@ void setup() {
   webConfig.setStatusProvider(fillClientStatus);
   webConfig.setChatSendHandler(sendChatMessage);
   webConfig.setWijkDirectory(&mesh.wijkDirectory());
+  webConfig.setLocalWijkDirectory(&mesh.localWijkDirectory());
   webConfig.setDiscoverHandler(handleClientDiscover);
+  webConfig.setRegisterWijkHandler(handleClientRegisterWijk);
 
   if (webConfig.checkBootButtonTrigger()) {
     webConfig.begin(umConfig, 0);

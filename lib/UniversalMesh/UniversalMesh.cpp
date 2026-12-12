@@ -6,6 +6,7 @@ uint8_t UniversalMesh::_coordinatorMac[6] = {0};
 
 UniversalMesh::UniversalMesh()
   : _registeredWithWijk(false),
+    _initialLocalScanDone(false),
     _maxLoRaHops(UM_DEFAULT_MAX_LORA_HOPS),
     _loraBand(UM_ACTIVE_LORA_BAND),
     _latitude(UM_DEFAULT_LATITUDE),
@@ -19,6 +20,7 @@ UniversalMesh::UniversalMesh()
     _beginMs(0),
     _lastWijkDiscoveryMs(0),
     _lastClientRegMs(0),
+    _lastTxDrainMs(0),
     _initialWijkDiscoveryDone(false),
     _meshKeySet(false)
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
@@ -27,6 +29,7 @@ UniversalMesh::UniversalMesh()
 {
   memset(_myMac, 0, sizeof(_myMac));
   memset(_homeWijkMac, 0, sizeof(_homeWijkMac));
+  memset(_preferredWijkMac, 0, sizeof(_preferredWijkMac));
   memset(_homeWijkName, 0, sizeof(_homeWijkName));
   strncpy(_nodeName, UM_DEFAULT_NODE_NAME, sizeof(_nodeName) - 1);
   _nodeName[sizeof(_nodeName) - 1] = '\0';
@@ -53,6 +56,7 @@ bool UniversalMesh::begin(uint8_t channel, MeshRole role) {
   _lastWijkDiscoveryMs = _beginMs;
   _lastClientRegMs = 0;
   _initialWijkDiscoveryDone = false;
+  _initialLocalScanDone = false;
 
   if (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY) {
     umMacCopy(_homeWijkMac, _myMac);
@@ -135,6 +139,14 @@ void UniversalMesh::configureFromConfig(const UMNodeConfig& cfg) {
   _loraBand    = cfg.loraBand;
   _latitude    = cfg.latitude;
   _longitude   = cfg.longitude;
+
+  uint8_t prefMac[6] = {0};
+  if (cfg.preferredWijkMac[0] && umParseMacString(cfg.preferredWijkMac, prefMac) &&
+      !umMacIsZero(prefMac) && !umMacIsBroadcast(prefMac)) {
+    umMacCopy(_preferredWijkMac, prefMac);
+  } else {
+    umMacSetZero(_preferredWijkMac);
+  }
 
   memset(_channels, 0, sizeof(_channels));
   _channels[0] = UMCrypto::createPublic1Channel();
@@ -345,7 +357,9 @@ bool UniversalMesh::sendV2Dial(const char* channelId,
   bool isControlPayload = (payloadType == UM_PAYLOAD_WIJK_DISCOVERY_REQ ||
                            payloadType == UM_PAYLOAD_WIJK_DISCOVERY_RESP ||
                            payloadType == UM_PAYLOAD_CLIENT_REG_REQ ||
-                           payloadType == UM_PAYLOAD_CLIENT_REG_ACK);
+                           payloadType == UM_PAYLOAD_CLIENT_REG_ACK ||
+                           payloadType == UM_PAYLOAD_LOCAL_WIJK_SCAN ||
+                           payloadType == UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE);
   if (isPublic1 && !isControlPayload) {
     recordPublicChannelMessage("LOCAL", payload, len);
   }
@@ -486,11 +500,66 @@ bool UniversalMesh::decryptV2(const MeshPacketV2* pkt, uint8_t* outPlaintext, si
 }
 
 // ============================================================================
-// CLIENT REGISTRATION (TRACK LAST 25 ACTIVE CLIENTS PER WIJK)
+// CLIENT REGISTRATION & LOCAL WIJK SCAN (TRACK LAST 25 ACTIVE CLIENTS PER WIJK)
 // ============================================================================
+
+void UniversalMesh::setPreferredWijkMac(const uint8_t wijkMac[6]) {
+  if (!wijkMac || umMacIsZero(wijkMac) || umMacIsBroadcast(wijkMac)) {
+    umMacSetZero(_preferredWijkMac);
+  } else {
+    umMacCopy(_preferredWijkMac, wijkMac);
+  }
+}
+
+bool UniversalMesh::scanLocalWijks() {
+  if (_role != MESH_NODE) return false;
+  uint8_t zeroWijk[6] = {0};
+  UM_DEBUG_PRINTLN("[WIJK-SCAN] Scanning local ESP-NOW Wijks...");
+  return sendV2Dial(UM_CHANNEL_1_NAME, zeroWijk, _broadcastMac,
+                    UM_PAYLOAD_LOCAL_WIJK_SCAN, 0x00,
+                    _myMac, 6, false, 2);
+}
+
+bool UniversalMesh::registerWithWijk(const uint8_t wijkMac[6]) {
+  if (_role != MESH_NODE) return false;
+  _lastClientRegMs = millis();
+
+  bool explicitTarget = (wijkMac != nullptr) && !umMacIsZero(wijkMac) && !umMacIsBroadcast(wijkMac);
+  if (explicitTarget) {
+    bool changingWijk = !umMacEqual(_homeWijkMac, wijkMac) && !umMacEqual(_preferredWijkMac, wijkMac);
+    if (!umMacEqual(_homeWijkMac, wijkMac)) {
+      _registeredWithWijk = false;
+      umMacSetZero(_homeWijkMac);
+      _homeWijkName[0] = '\0';
+    }
+    if (changingWijk) {
+      _wijkDir.clear();
+    }
+    umMacCopy(_preferredWijkMac, wijkMac);
+  } else {
+    umMacSetZero(_preferredWijkMac);
+  }
+
+  UMClientRegPayload reg;
+  memset(&reg, 0, sizeof(reg));
+  umMacCopy(reg.clientMac, _myMac);
+  strncpy(reg.nodeName, _nodeName, sizeof(reg.nodeName) - 1);
+
+  uint8_t zeroWijk[6] = {0};
+  const uint8_t* dest = explicitTarget ? _preferredWijkMac : (_coordinatorFound ? _coordinatorMac : _broadcastMac);
+  char destStr[18];
+  umMacToString(dest, destStr);
+  UM_DEBUG_PRINTF("[CLIENT-REG] Sending registration req as '%s' -> %s\n", _nodeName, destStr);
+  return sendV2Dial(UM_CHANNEL_1_NAME, zeroWijk, dest,
+                    UM_PAYLOAD_CLIENT_REG_REQ, 0x00,
+                    reinterpret_cast<const uint8_t*>(&reg), sizeof(reg), false, 4);
+}
 
 bool UniversalMesh::registerWithLocalWijk() {
   if (_role != MESH_NODE) return false;
+  if (!umMacIsZero(_preferredWijkMac)) {
+    return registerWithWijk(_preferredWijkMac);
+  }
   _lastClientRegMs = millis();
 
   UMClientRegPayload reg;
@@ -506,9 +575,50 @@ bool UniversalMesh::registerWithLocalWijk() {
                     reinterpret_cast<const uint8_t*>(&reg), sizeof(reg), false, 4);
 }
 
+void UniversalMesh::handleLocalWijkScan(const MeshPacketV2* pkt) {
+  if (_role != MESH_COORDINATOR && _role != MESH_WTW_GATEWAY) return;
+  if (!pkt || umMacEqual(pkt->srcMac, _myMac)) return;
+
+  UMWijkBeaconPayload ann;
+  memset(&ann, 0, sizeof(ann));
+  umMacCopy(ann.wijkMac, _myMac);
+  ann.latE7       = (int32_t)lroundf(_latitude * 1e7f);
+  ann.lonE7       = (int32_t)lroundf(_longitude * 1e7f);
+  ann.role        = (uint8_t)_role;
+  ann.loraBand    = _loraBand;
+  ann.hops        = 0;
+  ann.clientCount = (uint8_t)_clientDir.count();
+  ann.uptimeSec   = millis() / 1000UL;
+  strncpy(ann.wijkName, _nodeName, sizeof(ann.wijkName) - 1);
+
+  uint8_t zeroWijk[6] = {0};
+  sendV2Dial(UM_CHANNEL_1_NAME, zeroWijk, pkt->srcMac,
+             UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE, 0x00,
+             reinterpret_cast<const uint8_t*>(&ann), sizeof(ann), false, 2);
+}
+
+void UniversalMesh::handleLocalWijkAnnounce(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, int16_t rssi) {
+  if (_role != MESH_NODE) return;
+  if (!pkt || !payload || len < sizeof(UMWijkBeaconPayload)) return;
+  if (!umMacEqual(pkt->destMac, _myMac) && !umMacIsBroadcast(pkt->destMac)) return;
+
+  UMWijkBeaconPayload ann;
+  memcpy(&ann, payload, sizeof(ann));
+  ann.hops = 0;
+  if (umMacIsZero(ann.wijkMac)) return;
+
+  _localWijkDir.upsert(ann, millis(), ann.wijkMac, rssi);
+  char wShort[9];
+  umMacToShortString(ann.wijkMac, wShort);
+  UM_DEBUG_PRINTF("[WIJK-SCAN] Found local Wijk %s ('%s') clients=%u rssi=%d\n",
+                  wShort, ann.wijkName, (unsigned)ann.clientCount, (int)rssi);
+}
+
 void UniversalMesh::handleClientRegReq(const MeshPacketV2* pkt, const uint8_t* payload, size_t len) {
   if (_role != MESH_COORDINATOR && _role != MESH_WTW_GATEWAY) return;
   if (!pkt || !payload || len < sizeof(UMClientRegPayload)) return;
+  // Honor explicit unicast client registration to a specific Wijk!
+  if (!umMacIsBroadcast(pkt->destMac) && !umMacEqual(pkt->destMac, _myMac)) return;
 
   UMClientRegPayload reg;
   memcpy(&reg, payload, sizeof(reg));
@@ -523,31 +633,32 @@ void UniversalMesh::handleClientRegReq(const MeshPacketV2* pkt, const uint8_t* p
                   cShort, reg.nodeName, (unsigned)_clientDir.count());
   snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "Reg %s (%u)", cShort, (unsigned)_clientDir.count());
 
-  // Reply with our Wijk Coordinator identity beacon
-  UMWijkBeaconPayload ack;
+  // Reply atomically with our Wijk identity + up to 6 known neighbor Wijks (1-3 hops) in ONE packet!
+  UMWijkBeaconExtPayload ack;
   memset(&ack, 0, sizeof(ack));
-  umMacCopy(ack.wijkMac, _myMac);
-  ack.latE7       = (int32_t)lroundf(_latitude * 1e7f);
-  ack.lonE7       = (int32_t)lroundf(_longitude * 1e7f);
-  ack.role        = (uint8_t)_role;
-  ack.loraBand    = _loraBand;
-  ack.hops        = 0;
-  ack.clientCount = (uint8_t)_clientDir.count();
-  ack.uptimeSec   = millis() / 1000UL;
-  strncpy(ack.wijkName, _nodeName, sizeof(ack.wijkName) - 1);
+  umMacCopy(ack.base.wijkMac, _myMac);
+  ack.base.latE7       = (int32_t)lroundf(_latitude * 1e7f);
+  ack.base.lonE7       = (int32_t)lroundf(_longitude * 1e7f);
+  ack.base.role        = (uint8_t)_role;
+  ack.base.loraBand    = _loraBand;
+  ack.base.hops        = 0;
+  ack.base.clientCount = (uint8_t)_clientDir.count();
+  ack.base.uptimeSec   = millis() / 1000UL;
+  strncpy(ack.base.wijkName, _nodeName, sizeof(ack.base.wijkName) - 1);
+  ack.neighborCount    = _wijkDir.fillNeighborAds(ack.neighbors, _myMac, UM_MAX_ROUTE_HOPS);
 
   uint8_t zeroWijk[6] = {0};
   sendV2Dial(UM_CHANNEL_1_NAME, zeroWijk, clientMac,
              UM_PAYLOAD_CLIENT_REG_ACK, 0x00,
-             reinterpret_cast<const uint8_t*>(&ack), sizeof(ack), false, 4);
+             reinterpret_cast<const uint8_t*>(&ack), umWijkBeaconExtWireSize(ack.neighborCount), false, 4);
 
-  // Immediately share known remote Wijk prefixes with this client
+  // Also share full metadata beacons (lat/lon/clients) for known remote Wijks
   shareKnownWijksWithLocalClient(clientMac);
 }
 
 void UniversalMesh::shareKnownWijksWithLocalClient(const uint8_t clientMac[6]) {
   size_t total = _wijkDir.count();
-  size_t limit = (total > 8) ? 8 : total;
+  size_t limit = (total > 12) ? 12 : total;
   for (size_t i = 0; i < limit; i++) {
     const UMWijkEntry* e = _wijkDir.at(i);
     if (!e || !e->valid || umMacEqual(e->wijkMac, _myMac)) continue;
@@ -567,7 +678,7 @@ void UniversalMesh::shareKnownWijksWithLocalClient(const uint8_t clientMac[6]) {
     MeshPacketV2 respPkt;
     umInitPacketV2(&respPkt, _channels[0].channelHash, nextMessageId(),
                    e->wijkMac, _myMac, _maxLoRaHops,
-                   UM_PAYLOAD_WIJK_DISCOVERY_RESP, UM_FLAG_NONE, 2);
+                   UM_PAYLOAD_WIJK_DISCOVERY_RESP, UM_FLAG_NONE, 2, e->nextHopMac);
     respPkt.hops = umMakeHops(b.hops, _maxLoRaHops);
     umMacCopy(respPkt.srcMac, _myMac);
     umMacCopy(respPkt.destMac, clientMac ? clientMac : _broadcastMac);
@@ -581,7 +692,7 @@ void UniversalMesh::shareKnownWijksWithLocalClient(const uint8_t clientMac[6]) {
   }
 }
 
-void UniversalMesh::handleClientRegAck(const MeshPacketV2* pkt, const uint8_t* payload, size_t len) {
+void UniversalMesh::handleClientRegAck(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, int16_t rssi) {
   if (_role != MESH_NODE) return;
   if (!pkt || !payload || len < sizeof(UMWijkBeaconPayload)) return;
   if (!umMacEqual(pkt->destMac, _myMac) && !umMacIsBroadcast(pkt->destMac)) return;
@@ -589,6 +700,15 @@ void UniversalMesh::handleClientRegAck(const MeshPacketV2* pkt, const uint8_t* p
   UMWijkBeaconPayload ack;
   memcpy(&ack, payload, sizeof(ack));
   if (umMacIsZero(ack.wijkMac)) return;
+
+  // Record this local Wijk in _localWijkDir regardless of whether we bind to it
+  ack.hops = 0;
+  _localWijkDir.upsert(ack, millis(), ack.wijkMac, rssi);
+
+  // If a preferred Wijk is pinned, only accept registration ACK from that Wijk
+  if (!umMacIsZero(_preferredWijkMac) && !umMacEqual(_preferredWijkMac, ack.wijkMac)) {
+    return;
+  }
 
   // Stay pinned to our registered home Wijk when multiple gateways share a Wi-Fi channel
   if (_registeredWithWijk && !umMacIsZero(_homeWijkMac) && !umMacEqual(_homeWijkMac, ack.wijkMac)) {
@@ -602,6 +722,28 @@ void UniversalMesh::handleClientRegAck(const MeshPacketV2* pkt, const uint8_t* p
   strncpy(_homeWijkName, ack.wijkName, sizeof(_homeWijkName) - 1);
   _homeWijkName[sizeof(_homeWijkName) - 1] = '\0';
 
+  // Immediately populate known remote Wijk prefixes embedded atomically in CLIENT_REG_ACK!
+  if (len >= sizeof(UMWijkBeaconPayload) + 1) {
+    uint8_t nCount = payload[sizeof(UMWijkBeaconPayload)];
+    if (nCount > UM_BEACON_MAX_NEIGHBORS) nCount = UM_BEACON_MAX_NEIGHBORS;
+    size_t needed = sizeof(UMWijkBeaconPayload) + 1 + (size_t)nCount * sizeof(UMWijkNeighborAdv);
+    if (len >= needed) {
+      uint32_t now = millis();
+      const UMWijkNeighborAdv* ads = reinterpret_cast<const UMWijkNeighborAdv*>(payload + sizeof(UMWijkBeaconPayload) + 1);
+      for (uint8_t i = 0; i < nCount; i++) {
+        if (umMacIsZero(ads[i].wijkMac) || umMacIsBroadcast(ads[i].wijkMac)) continue;
+        if (umMacEqual(ads[i].wijkMac, _myMac) || umMacEqual(ads[i].wijkMac, _homeWijkMac)) continue;
+        uint8_t h = (ads[i].hops == 0) ? 1 : ads[i].hops;
+        if (h <= UM_MAX_ROUTE_HOPS) {
+          char safeName[13];
+          memcpy(safeName, ads[i].wijkName, 12);
+          safeName[12] = '\0';
+          _wijkDir.upsertIndirectRoute(ads[i].wijkMac, _homeWijkMac, h, safeName, now, rssi);
+        }
+      }
+    }
+  }
+
   char wShort[9];
   umMacToShortString(_homeWijkMac, wShort);
   UM_DEBUG_PRINTF("[CLIENT-REG] Registered with home Wijk %s ('%s')\n", wShort, _homeWijkName);
@@ -609,21 +751,25 @@ void UniversalMesh::handleClientRegAck(const MeshPacketV2* pkt, const uint8_t* p
 }
 
 // ============================================================================
-// WIJK DISCOVERY (PERIODIC 5-MIN BEACON WITH LAT/LON)
+// WIJK DISCOVERY (PERIODIC 5-MIN BEACON WITH LAT/LON + 2-HOP NEIGHBOR TABLE)
 // ============================================================================
 
 bool UniversalMesh::sendWijkBeacon(uint8_t payloadType) {
-  UMWijkBeaconPayload beacon;
-  memset(&beacon, 0, sizeof(beacon));
-  umMacCopy(beacon.wijkMac, _myMac);
-  beacon.latE7       = (int32_t)lroundf(_latitude * 1e7f);
-  beacon.lonE7       = (int32_t)lroundf(_longitude * 1e7f);
-  beacon.role        = (uint8_t)_role;
-  beacon.loraBand    = _loraBand;
-  beacon.hops        = 0;
-  beacon.clientCount = (uint8_t)_clientDir.count();
-  beacon.uptimeSec   = millis() / 1000UL;
-  strncpy(beacon.wijkName, _nodeName, sizeof(beacon.wijkName) - 1);
+  UMWijkBeaconExtPayload ext;
+  memset(&ext, 0, sizeof(ext));
+  umMacCopy(ext.base.wijkMac, _myMac);
+  ext.base.latE7       = (int32_t)lroundf(_latitude * 1e7f);
+  ext.base.lonE7       = (int32_t)lroundf(_longitude * 1e7f);
+  ext.base.role        = (uint8_t)_role;
+  ext.base.loraBand    = _loraBand;
+  ext.base.hops        = 0;
+  ext.base.clientCount = (uint8_t)_clientDir.count();
+  ext.base.uptimeSec   = millis() / 1000UL;
+  strncpy(ext.base.wijkName, _nodeName, sizeof(ext.base.wijkName) - 1);
+
+  // Advertise up to 6 known neighbor Wijks (1-hop & 2-hop) so neighbors build a 2..3-hop routing table!
+  ext.neighborCount = _wijkDir.fillNeighborAds(ext.neighbors, _myMac, 2);
+  size_t wirePayloadLen = umWijkBeaconExtWireSize(ext.neighborCount);
 
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX) && UM_STRICT_WTW_LORA
   if (_loraActive) {
@@ -631,12 +777,12 @@ bool UniversalMesh::sendWijkBeacon(uint8_t payloadType) {
     MeshPacketV2 pkt;
     umInitPacketV2(&pkt, _channels[0].channelHash, nextMessageId(),
                    _myMac, _broadcastMac, _maxLoRaHops,
-                   payloadType, UM_FLAG_WTW_ROUTABLE, 4);
+                   payloadType, UM_FLAG_WTW_ROUTABLE, 4, _broadcastMac);
     umMacCopy(pkt.srcMac, _myMac);
     umMacCopy(pkt.destMac, _broadcastMac);
     pkt.appId = 0x00;
     if (!UMCrypto::encryptPacketPayload(_channels[0], &pkt,
-                                        reinterpret_cast<const uint8_t*>(&beacon), sizeof(beacon))) {
+                                        reinterpret_cast<const uint8_t*>(&ext), wirePayloadLen)) {
       return false;
     }
     _seenCache.markSeen(pkt.messageId, pkt.payloadType, millis());
@@ -646,12 +792,12 @@ bool UniversalMesh::sendWijkBeacon(uint8_t payloadType) {
 
   return sendV2Dial(UM_CHANNEL_1_NAME, _broadcastMac, _broadcastMac,
                     payloadType, 0x00,
-                    reinterpret_cast<const uint8_t*>(&beacon), sizeof(beacon), false, 4);
+                    reinterpret_cast<const uint8_t*>(&ext), wirePayloadLen, false, 4);
 }
 
 bool UniversalMesh::triggerWijkDiscovery() {
   if (_role == MESH_NODE) {
-    // Clients re-register with their local Wijk to refresh their prefix directory
+    scanLocalWijks();
     return registerWithLocalWijk();
   }
   _lastWijkDiscoveryMs = millis();
@@ -662,7 +808,7 @@ bool UniversalMesh::triggerWijkDiscovery() {
   return sendWijkBeacon(UM_PAYLOAD_WIJK_DISCOVERY_REQ);
 }
 
-void UniversalMesh::handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uint8_t* payload, size_t len) {
+void UniversalMesh::handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, int16_t rssi) {
   if (!pkt || !payload || len < sizeof(UMWijkBeaconPayload)) return;
   UMWijkBeaconPayload beacon;
   memcpy(&beacon, payload, sizeof(beacon));
@@ -670,6 +816,7 @@ void UniversalMesh::handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uin
 
   uint8_t pktHops = umGetHopCount(pkt->hops);
   if (pktHops > 0) beacon.hops = pktHops;
+  if (beacon.hops == 0) beacon.hops = 1;
 
   // Ignore our own Wijk (both for Coordinator and for a registered Client's home Wijk)
   if (umMacEqual(beacon.wijkMac, _myMac) ||
@@ -677,7 +824,40 @@ void UniversalMesh::handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uin
     return;
   }
 
-  _wijkDir.upsert(beacon, millis());
+  // Determine nextHopMac:
+  // - On Client receiving shared route from Coordinator: use pkt->nextHopWijkMac if specific
+  // - On Gateway receiving direct 1-hop LoRa beacon: nextHopMac = beacon.wijkMac
+  const uint8_t* viaMac = beacon.wijkMac;
+  if (!umMacIsZero(pkt->nextHopWijkMac) && !umMacIsBroadcast(pkt->nextHopWijkMac)) {
+    viaMac = pkt->nextHopWijkMac;
+  }
+
+  uint32_t now = millis();
+  _wijkDir.upsert(beacon, now, viaMac, rssi);
+
+  // Learn 2-hop & 3-hop indirect routes from advertised neighbors inside extended beacon!
+  if (len >= sizeof(UMWijkBeaconPayload) + 1) {
+    uint8_t nCount = payload[sizeof(UMWijkBeaconPayload)];
+    if (nCount > UM_BEACON_MAX_NEIGHBORS) nCount = UM_BEACON_MAX_NEIGHBORS;
+    size_t needed = sizeof(UMWijkBeaconPayload) + 1 + (size_t)nCount * sizeof(UMWijkNeighborAdv);
+    if (len >= needed) {
+      const UMWijkNeighborAdv* ads = reinterpret_cast<const UMWijkNeighborAdv*>(payload + sizeof(UMWijkBeaconPayload) + 1);
+      for (uint8_t i = 0; i < nCount; i++) {
+        if (umMacIsZero(ads[i].wijkMac) || umMacIsBroadcast(ads[i].wijkMac)) continue;
+        // Split-horizon: never install a route to ourselves or our home Wijk
+        if (umMacEqual(ads[i].wijkMac, _myMac)) continue;
+        if (!umMacIsZero(_homeWijkMac) && umMacEqual(ads[i].wijkMac, _homeWijkMac)) continue;
+
+        uint8_t totalHops = (uint8_t)(beacon.hops + (ads[i].hops == 0 ? 1 : ads[i].hops));
+        if (totalHops <= UM_MAX_ROUTE_HOPS) {
+          char safeName[13];
+          memcpy(safeName, ads[i].wijkName, 12);
+          safeName[12] = '\0';
+          _wijkDir.upsertIndirectRoute(ads[i].wijkMac, viaMac, totalHops, safeName, now, rssi);
+        }
+      }
+    }
+  }
 
   char wShort[9];
   umMacToShortString(beacon.wijkMac, wShort);
@@ -691,26 +871,15 @@ void UniversalMesh::handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uin
       (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY)) {
     sendWijkBeacon(UM_PAYLOAD_WIJK_DISCOVERY_RESP);
 
-    // Also inform our local clients about this newly discovered remote Wijk
-    MeshPacketV2 localShare;
-    umInitPacketV2(&localShare, _channels[0].channelHash, nextMessageId(),
-                   beacon.wijkMac, _myMac, _maxLoRaHops,
-                   UM_PAYLOAD_WIJK_DISCOVERY_RESP, UM_FLAG_NONE, 2);
-    localShare.hops = umMakeHops(beacon.hops == 0 ? 1 : beacon.hops, _maxLoRaHops);
-    umMacCopy(localShare.srcMac, _myMac);
-    umMacCopy(localShare.destMac, _broadcastMac);
-    if (UMCrypto::encryptPacketPayload(_channels[0], &localShare,
-                                       reinterpret_cast<const uint8_t*>(&beacon), sizeof(beacon))) {
-      _seenCache.markSeen(localShare.messageId, localShare.payloadType, millis());
-      _txQueue.push(localShare, millis(), false, false);
-    }
+    // Share newly updated remote Wijk routes with local clients on ESP-NOW
+    shareKnownWijksWithLocalClient(_broadcastMac);
   }
 }
 
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
 bool UniversalMesh::enableLoRaEx(const UMNodeConfig& cfg) {
   configureFromConfig(cfg);
-  _wtwRouter.begin(cfg, _myMac, _activeChannel);
+  _wtwRouter.begin(cfg, _myMac, _activeChannel, &_wijkDir);
   _loraActive = _loraTask.begin(&_loraTransport, &_wtwRouter);
   char macStr[18];
   umMacToString(_myMac, macStr);
@@ -844,12 +1013,11 @@ bool UniversalMesh::isCoordinatorFound() {
 // ============================================================================
 
 void UniversalMesh::transportRecvWrapper(const uint8_t* data, size_t len, const uint8_t* senderMac, int16_t rssi, void* ctx) {
-  (void)rssi;
   UniversalMesh* self = static_cast<UniversalMesh*>(ctx);
-  if (self) self->handleTransportReceive(senderMac, data, len);
+  if (self) self->handleTransportReceive(senderMac, data, len, rssi);
 }
 
-void UniversalMesh::handleTransportReceive(const uint8_t* mac, const uint8_t* data, size_t len) {
+void UniversalMesh::handleTransportReceive(const uint8_t* mac, const uint8_t* data, size_t len, int16_t rssi) {
   if (!data || len == 0) return;
 
   if (len == 4 && memcmp(data, "PING", 4) == 0) {
@@ -869,7 +1037,7 @@ void UniversalMesh::handleTransportReceive(const uint8_t* mac, const uint8_t* da
   }
 
   if (umIsValidPacketV2(data, len)) {
-    handleV2Receive(mac, data, len);
+    handleV2Receive(mac, data, len, rssi);
   } else if (umIsLegacyPacketV1(data, len)) {
     handleLegacyV1Receive(mac, data, len);
   }
@@ -914,20 +1082,23 @@ void UniversalMesh::handleLegacyV1Receive(const uint8_t* mac, const uint8_t* dat
   }
 }
 
-void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, size_t len) {
+void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, size_t len, int16_t rssi) {
   MeshPacketV2 pkt;
   memset(&pkt, 0, sizeof(pkt));
   memcpy(&pkt, data, len > sizeof(MeshPacketV2) ? sizeof(MeshPacketV2) : len);
 
 #if UM_STRICT_WTW_LORA
   // Strict Wijk-to-Wijk over LoRa enforcement:
-  // - WTW Gateways NEVER accept foreign-Wijk ESP-NOW traffic (must arrive via LoRa).
-  //   (Local unregistered clients have originWijkMac == 00..00, which IS accepted.)
-  // - Registered local clients ignore hopCount==0 foreign-Wijk ESP-NOW (only accept home Wijk or LoRa-bridged hops>=1).
+  // - WTW Gateways NEVER accept foreign-Wijk ESP-NOW traffic (except LOCAL_WIJK_SCAN so clients can discover & switch Wijks).
+  // - Registered local clients ignore hopCount==0 foreign-Wijk ESP-NOW (except LOCAL_WIJK_ANNOUNCE / CLIENT_REG_ACK).
+  bool isLocalWijkControl = (pkt.payloadType == UM_PAYLOAD_LOCAL_WIJK_SCAN ||
+                             pkt.payloadType == UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE ||
+                             pkt.payloadType == UM_PAYLOAD_CLIENT_REG_REQ ||
+                             pkt.payloadType == UM_PAYLOAD_CLIENT_REG_ACK);
   bool fromForeignWijk = !umMacIsZero(pkt.originWijkMac) &&
                          !umMacIsZero(_homeWijkMac) &&
                          !umMacEqual(pkt.originWijkMac, _homeWijkMac);
-  if (fromForeignWijk) {
+  if (fromForeignWijk && !isLocalWijkControl) {
     if (_role == MESH_WTW_GATEWAY || umGetHopCount(pkt.hops) == 0) {
       return;
     }
@@ -946,7 +1117,9 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
   bool isControl = (pkt.payloadType == UM_PAYLOAD_WIJK_DISCOVERY_REQ ||
                     pkt.payloadType == UM_PAYLOAD_WIJK_DISCOVERY_RESP ||
                     pkt.payloadType == UM_PAYLOAD_CLIENT_REG_REQ ||
-                    pkt.payloadType == UM_PAYLOAD_CLIENT_REG_ACK);
+                    pkt.payloadType == UM_PAYLOAD_CLIENT_REG_ACK ||
+                    pkt.payloadType == UM_PAYLOAD_LOCAL_WIJK_SCAN ||
+                    pkt.payloadType == UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE);
 
   // Track active local clients automatically on Coordinator / Gateway (never add neighbor Wijk gateways)
   if ((_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY) &&
@@ -998,11 +1171,15 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
     if (decryptedOk) {
       plain[plainLen] = '\0';
       if (pkt.payloadType == UM_PAYLOAD_WIJK_DISCOVERY_REQ || pkt.payloadType == UM_PAYLOAD_WIJK_DISCOVERY_RESP) {
-        handleWijkDiscoveryPacket(&pkt, plain, plainLen);
+        handleWijkDiscoveryPacket(&pkt, plain, plainLen, rssi);
       } else if (pkt.payloadType == UM_PAYLOAD_CLIENT_REG_REQ) {
         handleClientRegReq(&pkt, plain, plainLen);
       } else if (pkt.payloadType == UM_PAYLOAD_CLIENT_REG_ACK) {
-        handleClientRegAck(&pkt, plain, plainLen);
+        handleClientRegAck(&pkt, plain, plainLen, rssi);
+      } else if (pkt.payloadType == UM_PAYLOAD_LOCAL_WIJK_SCAN) {
+        handleLocalWijkScan(&pkt);
+      } else if (pkt.payloadType == UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE) {
+        handleLocalWijkAnnounce(&pkt, plain, plainLen, rssi);
       } else {
         if (isPublic1) {
           char fromLbl[28];
@@ -1033,16 +1210,20 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
 }
 
 void UniversalMesh::update() {
-  // Drain local priority TX queue (112 Emergency packets always go first)
+  // Drain local priority TX queue (112 Emergency packets go immediately; normal frames paced by 20ms to prevent back-to-back ESP-NOW RX loss)
   PriorityPacketQueue::Item item;
-  int burstLimit = 4;
-  while (burstLimit-- > 0 && _txQueue.pop(&item)) {
-    size_t wireLen = umPacketV2WireSize(&item.packet);
-    if (_espNow.sendPacket(reinterpret_cast<const uint8_t*>(&item.packet), wireLen, _broadcastMac)) {
-      if (umMacEqual(item.packet.srcMac, _myMac)) {
-        _stats.txPackets++;
-      } else {
-        _stats.forwardedMesh++;
+  unsigned long nowDrain = millis();
+  bool hasEmergency = (_txQueue.emergencyCount() > 0);
+  if (!_txQueue.empty() && (hasEmergency || (nowDrain - _lastTxDrainMs >= 20UL))) {
+    if (_txQueue.pop(&item)) {
+      _lastTxDrainMs = nowDrain;
+      size_t wireLen = umPacketV2WireSize(&item.packet);
+      if (_espNow.sendPacket(reinterpret_cast<const uint8_t*>(&item.packet), wireLen, _broadcastMac)) {
+        if (umMacEqual(item.packet.srcMac, _myMac)) {
+          _stats.txPackets++;
+        } else {
+          _stats.forwardedMesh++;
+        }
       }
     }
   }
@@ -1082,7 +1263,7 @@ void UniversalMesh::update() {
 
         if (rxItem.packet.payloadType == UM_PAYLOAD_WIJK_DISCOVERY_REQ ||
             rxItem.packet.payloadType == UM_PAYLOAD_WIJK_DISCOVERY_RESP) {
-          handleWijkDiscoveryPacket(&rxItem.packet, plain, plainLen);
+          handleWijkDiscoveryPacket(&rxItem.packet, plain, plainLen, _stats.lastLoRaRssi);
           snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "LoRa Disc %s", origShort);
         } else {
           snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "LoRa %s %ddBm",
@@ -1115,8 +1296,12 @@ void UniversalMesh::update() {
       }
     }
 
-    // Client (MESH_NODE): Always register with local Wijk (2s after boot, 5s retry while unregistered, 60s heartbeat)
+    // Client (MESH_NODE): Scan local Wijks at 1.2s, register at 2s (5s retry while unregistered, 60s heartbeat)
     if (_role == MESH_NODE) {
+      if (!_initialLocalScanDone && (now - _beginMs >= 1200UL)) {
+        _initialLocalScanDone = true;
+        scanLocalWijks();
+      }
       unsigned long regInterval = _registeredWithWijk ? UM_CLIENT_REG_INTERVAL_MS : 5000UL;
       if ((_lastClientRegMs == 0 && (now - _beginMs >= 2000UL)) ||
           (_lastClientRegMs != 0 && (now - _lastClientRegMs >= regInterval))) {

@@ -9,9 +9,9 @@
 
 ![UniversalMesh v2.0.0-beta.1 LoRaEx Hero](docs/images/universalmesh_v2_hero.jpg)
 
-# UniversalMesh `v2.0.0-beta.1` — LoRaEx Edition
+# UniversalMesh `v2.0.0-beta.2` — LoRaEx Edition
 
-A lightweight, deterministic Layer-3 mesh networking protocol built on **ESP-NOW** and **LoRa (`LoRaEx`)** for ESP32 and ESP8266. UniversalMesh bridges local ultra-low-latency 2.4 GHz ESP-NOW neighborhood ("Wijk") meshes with MQTT brokers and long-range **strictly-LoRa Wijk-to-Wijk (`wtwgateway`) backbones**, featuring **MAC-based telephone-style prefix addressing**, **client registration (last 25 active clients)**, **`lowsecc` 5-channel cryptographic isolation**, a high-priority **`112` Emergency Channel**, **5-minute Wijk Discovery with GPS coordinates**, and **433 MHz Amateur Radio (`HAM_MODE`)** compliance.
+A lightweight, deterministic Layer-3 mesh networking protocol built on **ESP-NOW** and **LoRa (`LoRaEx`)** for ESP32 and ESP8266. UniversalMesh bridges local ultra-low-latency 2.4 GHz ESP-NOW neighborhood ("Wijk") meshes with MQTT brokers and long-range **strictly-LoRa Wijk-to-Wijk (`wtwgateway`) backbones**, featuring **MAC-based telephone-style prefix addressing**, **2-hop distance-vector next-hop routing**, **explicit client Wijk registration (last 25 active clients)**, **`lowsecc` 5-channel cryptographic isolation**, a high-priority **`112` Emergency Channel**, **5-minute Wijk Discovery with GPS coordinates**, and **433 MHz Amateur Radio (`HAM_MODE`)** compliance.
 
 ---
 
@@ -31,12 +31,19 @@ Instead of manually assigning colliding numeric neighborhood IDs, every Wijk and
 
 Just like dialing a telephone number:
 * **Local Wijk Call (no prefix, `targetWijkMac = 00:00:00:00:00:00`):** Stays strictly inside the local 2.4 GHz ESP-NOW mesh and **never** consumes LoRa airtime.
-* **Wijk-to-Wijk Prefix Call (`targetWijkMac = <Remote Coordinator MAC>`):** Dialing a known Wijk prefix from the dropdown routes strictly over **LoRa** (`UM_STRICT_WTW_LORA=1`) to that remote Wijk — either to the whole Wijk (`destMac = FF:FF:FF:FF:FF:FF`) or directly to a **specific client MAC** inside that remote Wijk!
+* **Wijk-to-Wijk Prefix Call (`targetWijkMac = <Remote Coordinator MAC>`):** Dialing a known Wijk prefix from the dropdown (or entering a manual target Wijk MAC) routes strictly over **LoRa** (`UM_STRICT_WTW_LORA=1`) — **direct delivery** for 1-hop Wijks, **directed next-hop forwarding** (`nextHopWijkMac`) for 2–3 hop Wijks (keeping off-path Wijks silent!), or **controlled fallback flood** for unknown Wijks. You can target either the whole Wijk (`destMac = FF:FF:FF:FF:FF:FF`) or a **specific client MAC** inside it!
 * **Emergency `112` Broadcast (`targetWijkMac = FF:FF:FF:FF:FF:FF`):** Preempts all queues and **always broadcasts to every Wijk** over ESP-NOW and LoRa.
 
 ---
 
-## 🚀 Key Features in `v2.0.0-beta.1`
+## 🚀 Key Features in `v2.0.0-beta.2`
+
+* **Distance-Vector 2-Hop Routing (`WijkDirectory`, `WTWRouter`, `nextHopWijkMac`):**
+  * Wijk Discovery beacons carry up to **6 neighbor advertisements (1-hop & 2-hop)** so every Wijk automatically learns direct 1-hop Wijks AND the next 2 hops (up to 3 hops total) with split-horizon loop prevention.
+  * Every v2 packet carries a 6-byte `nextHopWijkMac`: known direct Wijks are delivered directly, multi-hop Wijks are forwarded hop-by-hop only by the designated next hop (saving 868 MHz 1% duty cycle and avoiding 433 MHz collisions), and unknown Wijks fall back to controlled flooding (`FF..FF`).
+* **Explicit Client Wijk Scan & Registration (`ClientDirectory`, Last 25 Active Clients):**
+  * Clients scan local ESP-NOW Wijks (`0x25`/`0x26`), display them in the Web-UI with a one-click **Register** button (or pin a `Preferred Home Wijk MAC` in NVS), and auto-register on boot when unpinned.
+  * Coordinators reply (`0x23`/`0x24`) with their identity + known 1–3 hop Wijk routes and track the last **25 active clients** with LRU eviction.
 
 * **Strict Wijk-to-Wijk LoRa Backbone (`LoRaEx` + `UM_STRICT_WTW_LORA=1`):**
   * `RadioLib`-powered **SX1262** (868 MHz ISM with sliding 1-hour 1% `DutyCycleTracker`) and **SX1278** (433 MHz `HAM_MODE` @ 433.775 MHz SF9 BW125 with plaintext Callsign framing and strict private-channel block).
@@ -62,9 +69,9 @@ Just like dialing a telephone number:
 
 ---
 
-## 📦 Packet Structure (`MeshPacketV2` — 36-Byte Header + 200-Byte Payload)
+## 📦 Packet Structure (`MeshPacketV2` — 42-Byte Header + 200-Byte Payload)
 
-Every v2 packet fits within both the 250-byte ESP-NOW limit (**236 bytes**) and the 255-byte LoRa FIFO including the 12-byte HAM callsign header (**248 bytes**):
+Every v2 packet fits within both the 250-byte ESP-NOW limit (**242 bytes**) and the 255-byte LoRa FIFO including the 12-byte HAM callsign header (**254 bytes**):
 
 | Field | Size (bytes) | Description |
 | :--- | :--- | :--- |
@@ -72,9 +79,10 @@ Every v2 packet fits within both the 250-byte ESP-NOW limit (**236 bytes**) and 
 | `channelHash` | 2 | Unencrypted 16-bit SHA-256 prefix hash for fast channel filtering. |
 | `messageId` | 4 | Random 32-bit UUID for deduplication (`SeenMessageCache`) & CTR nonce. |
 | `originWijkMac` | 6 | Originating Wijk Coordinator MAC (`00..00` if unregistered local client). |
-| `targetWijkMac` | 6 | Target Wijk Prefix MAC (`00..00` = local Wijk only, `FF..FF` = all Wijks / `112`). |
+| `targetWijkMac` | 6 | Final Destination Wijk Prefix MAC (`00..00` = local Wijk only, `FF..FF` = all Wijks / `112`). |
+| `nextHopWijkMac` | 6 | Designated Next-Hop Wijk MAC over LoRa (`= targetWijkMac` for direct delivery, intermediate Wijk for 2–3 hops, `FF..FF` for flood/112). |
 | `hops` | 1 | Upper 4 bits: `HopCount`. Lower 4 bits: `MaxHops` (1–7). |
-| `payloadType` | 1 | `0x01` JSON, `0x03` Chat, `0x0F` Emergency Text, `0x10` Biometric 112, `0x21`/`0x22` Wijk Discovery, `0x23`/`0x24` Client Registration. |
+| `payloadType` | 1 | `0x01` JSON, `0x03` Chat, `0x0F` Emergency Text, `0x10` Biometric 112, `0x21`/`0x22` Wijk Discovery (+2-hop neighbors), `0x23`/`0x24` Client Registration, `0x25`/`0x26` Local Wijk Scan. |
 | `ttl` | 1 | Local ESP-NOW relay hop limit. |
 | `srcMac` | 6 | Originating Client/Node hardware MAC. |
 | `destMac` | 6 | Destination Client MAC (`FF..FF` = Coordinator / all clients in target Wijk). |

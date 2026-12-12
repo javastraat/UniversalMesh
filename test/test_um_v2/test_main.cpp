@@ -65,10 +65,11 @@ static bool test_packet_v2_and_ham_framing() {
   ASSERT_TRUE(umParseMacString(macStr, parsed));
   ASSERT_TRUE(umMacEqual(parsed, MAC_WIJK1));
 
-  // Packet wire size budget: 36B header + 200B payload = 236B <= 250B ESP-NOW
-  // + 12B HAM header = 248B <= 255B LoRa FIFO
+  // Packet wire size budget: 42B header + 200B payload = 242B <= 250B ESP-NOW
+  // + 12B HAM header = 254B <= 255B LoRa FIFO
   ASSERT_TRUE(sizeof(MeshPacketV2) <= 250);
   ASSERT_TRUE(sizeof(UMHamHeader) + sizeof(MeshPacketV2) <= 255);
+  ASSERT_TRUE(sizeof(UMWijkBeaconExtPayload) <= UM_MAX_PAYLOAD_SIZE);
 
   MeshPacketV2 pkt;
   umInitPacketV2(&pkt, 0xABCD, 0x12345678u, MAC_WIJK2, MAC_WIJK1, 3, UM_PAYLOAD_SENSOR_JSON, UM_FLAG_WTW_ROUTABLE, 4);
@@ -570,6 +571,124 @@ static bool test_client_directory_last_25() {
   return true;
 }
 
+// ----------------------------------------------------------------------------
+// 10. Distance-Vector 2-Hop Routing, Direct Delivery & Off-Path Silence
+// ----------------------------------------------------------------------------
+static bool test_distance_vector_2hop_and_next_hop_routing() {
+  const uint8_t MAC_W1[6] = {0x24, 0x0A, 0xC4, 0x00, 0x00, 0x01};
+  const uint8_t MAC_W2[6] = {0x24, 0x0A, 0xC4, 0x00, 0x00, 0x02};
+  const uint8_t MAC_W3[6] = {0x24, 0x0A, 0xC4, 0x00, 0x00, 0x03};
+  const uint8_t MAC_W4[6] = {0x24, 0x0A, 0xC4, 0x00, 0x00, 0x04};
+  const uint8_t MAC_WX[6] = {0x24, 0x0A, 0xC4, 0x00, 0x00, 0x0A}; // Off-path neighbor of W1
+  const uint8_t MAC_W99[6] = {0x24, 0x0A, 0xC4, 0x00, 0x00, 0x99}; // Unknown Wijk
+
+  // Topology: WX <-> W1 <-> W2 <-> W3 <-> W4
+  WijkDirectory dirW1, dirW2, dirW3, dirWX;
+
+  // W2 knows direct W1(1h), W3(1h), and indirect W4(2h via W3)
+  UMWijkBeaconPayload b3 = {};
+  umMacCopy(b3.wijkMac, MAC_W3);
+  strcpy(b3.wijkName, "Wijk-3");
+  b3.hops = 1;
+  ASSERT_TRUE(dirW2.upsert(b3, 1000, MAC_W3, -60));
+  ASSERT_TRUE(dirW2.upsertIndirectRoute(MAC_W4, MAC_W3, 2, "Wijk-4", 1000, -60));
+
+  // W2 exports its 1-hop & 2-hop neighbors into a beacon for W1
+  UMWijkNeighborAdv ads[UM_BEACON_MAX_NEIGHBORS];
+  uint8_t nAds = dirW2.fillNeighborAds(ads, MAC_W1, 2);
+  ASSERT_EQ(nAds, 2);
+  ASSERT_TRUE(umMacEqual(ads[0].wijkMac, MAC_W3)); // 1-hop comes first
+  ASSERT_EQ(ads[0].hops, 1);
+  ASSERT_TRUE(umMacEqual(ads[1].wijkMac, MAC_W4)); // 2-hop comes second
+  ASSERT_EQ(ads[1].hops, 2);
+
+  // W1 learns W2(1h direct), W3(2h via W2), W4(3h via W2)
+  UMWijkBeaconPayload b2 = {};
+  umMacCopy(b2.wijkMac, MAC_W2);
+  strcpy(b2.wijkName, "Wijk-2");
+  b2.hops = 1;
+  ASSERT_TRUE(dirW1.upsert(b2, 2000, MAC_W2, -55));
+  for (uint8_t i = 0; i < nAds; i++) {
+    ASSERT_TRUE(dirW1.upsertIndirectRoute(ads[i].wijkMac, MAC_W2, (uint8_t)(ads[i].hops + 1), ads[i].wijkName, 2000, -55));
+  }
+
+  uint8_t nh[6] = {0};
+  uint8_t hops = 0;
+  ASSERT_TRUE(dirW1.resolveNextHop(MAC_W2, nh, &hops));
+  ASSERT_TRUE(umMacEqual(nh, MAC_W2) && hops == 1);
+  ASSERT_TRUE(dirW1.resolveNextHop(MAC_W3, nh, &hops));
+  ASSERT_TRUE(umMacEqual(nh, MAC_W2) && hops == 2);
+  ASSERT_TRUE(dirW1.resolveNextHop(MAC_W4, nh, &hops));
+  ASSERT_TRUE(umMacEqual(nh, MAC_W2) && hops == 3);
+  ASSERT_TRUE(!dirW1.resolveNextHop(MAC_W99, nh, &hops));
+
+  // Worse 3-hop route for W2 must NOT overwrite fresh 1-hop route!
+  ASSERT_TRUE(!dirW1.upsertIndirectRoute(MAC_W2, MAC_WX, 3, "Wijk-2", 3000, -80));
+  ASSERT_TRUE(dirW1.resolveNextHop(MAC_W2, nh, &hops));
+  ASSERT_TRUE(umMacEqual(nh, MAC_W2) && hops == 1);
+
+  // --- Test WTWRouter Directed Multi-Hop Forwarding (W1 -> W2 -> W3) & Off-Path Silence (WX) ---
+  UMCryptoChannel pub1 = UMCrypto::createPublic1Channel();
+  UMNodeConfig cfg;
+  UMConfig::loadDefaults(cfg);
+  cfg.loraBand = 2; // 868 MHz ISM
+  cfg.maxLoRaHops = 3;
+
+  WTWRouter rW1, rW2, rW3, rWX;
+  rW1.begin(cfg, MAC_W1, pub1, &dirW1);
+  rW2.begin(cfg, MAC_W2, pub1, &dirW2);
+  rW3.begin(cfg, MAC_W3, pub1, &dirW3);
+  rWX.begin(cfg, MAC_WX, pub1, &dirWX);
+
+  // W1 originates packet for W3 (2 hops away via W2)
+  MeshPacketV2 pktToW3;
+  umInitPacketV2(&pktToW3, pub1.channelHash, 5001, MAC_W1, MAC_W3, 3, UM_PAYLOAD_CHAT_TEXT, UM_FLAG_WTW_ROUTABLE);
+  const char* msg = "Hello Wijk-3 via Wijk-2";
+  UMCrypto::encryptPacketPayload(pub1, &pktToW3, reinterpret_cast<const uint8_t*>(msg), strlen(msg));
+  ASSERT_TRUE(rW1.routeLocalToLoRa(pktToW3, 5000));
+
+  PriorityPacketQueue::Item hop1;
+  ASSERT_TRUE(rW1.loraTxQueue().pop(&hop1));
+  ASSERT_TRUE(umMacEqual(hop1.packet.nextHopWijkMac, MAC_W2)); // Directed to W2!
+
+  // Off-path WX hears hop1 over LoRa -> MUST stay silent (droppedNotNextHop)!
+  ASSERT_TRUE(!rWX.routeLoRaToLocal(hop1.packet, 5010));
+  ASSERT_EQ(rWX.stats().droppedNotNextHop, 1u);
+  ASSERT_EQ(rWX.stats().relayedLoRa, 0u);
+
+  // W2 hears hop1 over LoRa -> recognizes itself as nextHop, rewrites nextHop=W3 (direct!), and relays!
+  ASSERT_TRUE(rW2.routeLoRaToLocal(hop1.packet, 5020));
+  ASSERT_EQ(rW2.stats().injectedToMesh, 0u); // Not final destination
+  ASSERT_EQ(rW2.stats().relayedLoRa, 1u);
+
+  PriorityPacketQueue::Item hop2;
+  ASSERT_TRUE(rW2.loraTxQueue().pop(&hop2));
+  ASSERT_TRUE(umMacEqual(hop2.packet.nextHopWijkMac, MAC_W3)); // Direct delivery to W3!
+  ASSERT_EQ(umGetHopCount(hop2.packet.hops), 2);
+
+  // W3 receives hop2 -> delivers locally and stops relaying!
+  ASSERT_TRUE(rW3.routeLoRaToLocal(hop2.packet, 5030));
+  ASSERT_EQ(rW3.stats().injectedToMesh, 1u);
+  ASSERT_EQ(rW3.stats().relayedLoRa, 0u);
+
+  // --- Test Fallback Flood for Unknown Wijk (MAC_W99) ---
+  MeshPacketV2 pktUnknown;
+  umInitPacketV2(&pktUnknown, pub1.channelHash, 5002, MAC_W1, MAC_W99, 3, UM_PAYLOAD_CHAT_TEXT, UM_FLAG_WTW_ROUTABLE);
+  UMCrypto::encryptPacketPayload(pub1, &pktUnknown, reinterpret_cast<const uint8_t*>(msg), strlen(msg));
+  ASSERT_TRUE(rW1.routeLocalToLoRa(pktUnknown, 6000));
+
+  PriorityPacketQueue::Item floodHop;
+  ASSERT_TRUE(rW1.loraTxQueue().pop(&floodHop));
+  ASSERT_TRUE(umMacIsBroadcast(floodHop.packet.nextHopWijkMac)); // Unknown -> FF..FF flood!
+
+  // Both W2 and WX try to forward unknown Wijk up to maxHops!
+  ASSERT_TRUE(rW2.routeLoRaToLocal(floodHop.packet, 6010));
+  ASSERT_EQ(rW2.stats().relayedLoRa, 2u);
+  ASSERT_TRUE(rWX.routeLoRaToLocal(floodHop.packet, 6010));
+  ASSERT_EQ(rWX.stats().relayedLoRa, 1u);
+  return true;
+}
+
 int main() {
   printf("=== UniversalMesh v%s Native Unit Tests ===\n", UM_VERSION);
 
@@ -582,6 +701,7 @@ int main() {
   RUN_TEST(test_companion_protocol);
   RUN_TEST(test_public_channel_1_and_wijk_directory);
   RUN_TEST(test_client_directory_last_25);
+  RUN_TEST(test_distance_vector_2hop_and_next_hop_routing);
 
   printf("\nResult: %d/%d tests passed.\n", gTestsRun - gTestsFailed, gTestsRun);
   return (gTestsFailed == 0) ? 0 : 1;

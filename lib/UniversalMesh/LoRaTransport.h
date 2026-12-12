@@ -107,7 +107,7 @@ class LoRaTransport : public ITransport {
     bool sendPacket(const uint8_t* data, size_t len, const uint8_t* destAddr = nullptr) override;
     void onReceive(ReceiveCallback cb, void* ctx = nullptr) override;
 
-    size_t getMaxPayloadSize() const override { return 250; }
+    size_t getMaxPayloadSize() const override { return 255; }
     const char* name() const override;
     bool isReady() const override { return _initialized; }
 

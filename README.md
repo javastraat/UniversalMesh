@@ -121,8 +121,9 @@ pio test -e native
 pio run -e ttgo_wtw_433_ham -t upload
 pio run -e ttgo_wtw_868 -t upload
 
-# Heltec WiFi LoRa 32 V3 (868 MHz SX1262) or V2 (433 MHz SX1278 HAM_MODE)
+# Heltec WiFi LoRa 32 V3 (868 MHz or 433 MHz SX1262 HAM_MODE) or V2 (433 MHz SX1278 HAM_MODE)
 pio run -e heltec_wtw_868 -t upload
+pio run -e heltec_v3_wtw_433_ham -t upload
 pio run -e heltec_wtw_433_ham -t upload
 
 # ESP32-C6 / ESP32 Web Chat Client (registers with local Wijk, prefix-dials remote Wijks)

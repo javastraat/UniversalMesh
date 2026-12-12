@@ -46,6 +46,14 @@ bool LoRaTransport::begin() {
   if (state == RADIOLIB_ERR_NONE) {
     _radio->setDio1Action(onDioIsr);
   }
+#elif defined(UM_LORA_CHIP_SX1276)
+  _module = new Module(UM_LORA_PIN_NSS, UM_LORA_PIN_DIO0, UM_LORA_PIN_RST, UM_LORA_PIN_DIO1, *_spi);
+  _radio  = new SX1276(_module);
+  int state = _radio->begin(UM_LORA_FREQ_MHZ, UM_LORA_BW_KHZ, UM_LORA_SF, UM_LORA_CR,
+                            0x12, UM_LORA_TX_POWER_DBM, 8, 0);
+  if (state == RADIOLIB_ERR_NONE) {
+    _radio->setDio0Action(onDioIsr, RISING);
+  }
 #else
   _module = new Module(UM_LORA_PIN_NSS, UM_LORA_PIN_DIO0, UM_LORA_PIN_RST, UM_LORA_PIN_DIO1, *_spi);
   _radio  = new SX1278(_module);

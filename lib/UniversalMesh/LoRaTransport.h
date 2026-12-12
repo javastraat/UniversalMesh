@@ -38,7 +38,7 @@
   #else
     // Default Heltec WiFi LoRa 32 V2 (SX1278 / SX1276)
     #ifndef UM_LORA_CHIP_SX1278
-      #ifndef UM_LORA_CHIP_SX1262
+      #if !defined(UM_LORA_CHIP_SX1262) && !defined(UM_LORA_CHIP_SX1276)
         #define UM_LORA_CHIP_SX1278
       #endif
     #endif
@@ -120,6 +120,8 @@ class LoRaTransport : public ITransport {
     Module*         _module;
 #if defined(UM_LORA_CHIP_SX1262)
     SX1262*         _radio;
+#elif defined(UM_LORA_CHIP_SX1276)
+    SX1276*         _radio;
 #else
     SX1278*         _radio;
 #endif

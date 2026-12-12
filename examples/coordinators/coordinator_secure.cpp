@@ -2,7 +2,11 @@
 #include <WiFi.h>
 #include <Adafruit_NeoPixel.h>
 #include "UniversalMeshCoordinator.h"
-#include "secrets.h"
+#if __has_include("secrets.h")
+  #include "secrets.h"
+#else
+  #include "secrets.example.h"
+#endif
 
 #ifndef MESH_SECURE_KEY
 #define MESH_SECURE_KEY "My16CharKey1234!" // Exactly 16 characters!

@@ -5,5 +5,7 @@
 .vscode/launch.json
 .vscode/ipch
 **/secrets.h
+**/config.h
 **/.DS_Store
 .DS_Store
+announce.html

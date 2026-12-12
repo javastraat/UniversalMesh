@@ -1,0 +1,588 @@
+#include <stdio.h>
+#include <string.h>
+#include <stdint.h>
+
+#include "UMBuildConfig.h"
+#include "UMPacket.h"
+#include "SeenMessageCache.h"
+#include "UMCrypto.h"
+#include "PriorityPacketQueue.h"
+#include "UMConfig.h"
+#include "WTWRouter.h"
+#include "CompanionProtocol.h"
+#include "WijkDirectory.h"
+#include "ClientDirectory.h"
+
+static int gTestsRun = 0;
+static int gTestsFailed = 0;
+
+#define RUN_TEST(fn) do { \
+  gTestsRun++; \
+  printf("  [RUN ] %s\n", #fn); \
+  if (!fn()) { \
+    gTestsFailed++; \
+    printf("  [FAIL] %s\n", #fn); \
+  } else { \
+    printf("  [PASS] %s\n", #fn); \
+  } \
+} while (0)
+
+#define ASSERT_TRUE(cond) do { \
+  if (!(cond)) { \
+    printf("    Assertion failed at line %d: %s\n", __LINE__, #cond); \
+    return false; \
+  } \
+} while (0)
+
+#define ASSERT_EQ(a, b) do { \
+  if ((a) != (b)) { \
+    printf("    Assertion failed at line %d: %s (%ld) != %s (%ld)\n", \
+           __LINE__, #a, (long)(a), #b, (long)(b)); \
+    return false; \
+  } \
+} while (0)
+
+static const uint8_t MAC_ZERO[6]  = {0, 0, 0, 0, 0, 0};
+static const uint8_t MAC_BCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+static const uint8_t MAC_WIJK1[6] = {0x24, 0x0A, 0xC4, 0xF7, 0xD7, 0x4C};
+static const uint8_t MAC_WIJK2[6] = {0x24, 0x0A, 0xC4, 0xF7, 0xD4, 0xC0};
+static const uint8_t MAC_CLIENT[6] = {0xF0, 0xF5, 0xBD, 0x0A, 0x2C, 0x4C};
+
+// ----------------------------------------------------------------------------
+// 1. Packet v2 MAC header, bitfields, v1 separation & HAM callsign framing
+// ----------------------------------------------------------------------------
+static bool test_packet_v2_and_ham_framing() {
+  // MAC helpers
+  ASSERT_TRUE(umMacIsZero(MAC_ZERO));
+  ASSERT_TRUE(!umMacIsZero(MAC_WIJK1));
+  ASSERT_TRUE(umMacIsBroadcast(MAC_BCAST));
+  ASSERT_TRUE(!umMacIsBroadcast(MAC_WIJK1));
+
+  char macStr[18];
+  umMacToString(MAC_WIJK1, macStr);
+  ASSERT_EQ(strcmp(macStr, "24:0A:C4:F7:D7:4C"), 0);
+  uint8_t parsed[6] = {0};
+  ASSERT_TRUE(umParseMacString(macStr, parsed));
+  ASSERT_TRUE(umMacEqual(parsed, MAC_WIJK1));
+
+  // Packet wire size budget: 36B header + 200B payload = 236B <= 250B ESP-NOW
+  // + 12B HAM header = 248B <= 255B LoRa FIFO
+  ASSERT_TRUE(sizeof(MeshPacketV2) <= 250);
+  ASSERT_TRUE(sizeof(UMHamHeader) + sizeof(MeshPacketV2) <= 255);
+
+  MeshPacketV2 pkt;
+  umInitPacketV2(&pkt, 0xABCD, 0x12345678u, MAC_WIJK2, MAC_WIJK1, 3, UM_PAYLOAD_SENSOR_JSON, UM_FLAG_WTW_ROUTABLE, 4);
+
+  ASSERT_EQ(umGetVersion(pkt.versionFlags), UM_PROTOCOL_VERSION_V2);
+  ASSERT_EQ(umGetFlags(pkt.versionFlags), UM_FLAG_WTW_ROUTABLE);
+  ASSERT_TRUE(umHasFlag(&pkt, UM_FLAG_WTW_ROUTABLE));
+  ASSERT_TRUE(!umHasFlag(&pkt, UM_FLAG_PRIORITY_EMERGENCY));
+  ASSERT_TRUE(umMacEqual(pkt.originWijkMac, MAC_WIJK2));
+  ASSERT_TRUE(umMacEqual(pkt.targetWijkMac, MAC_WIJK1));
+
+  umSetFlag(&pkt, UM_FLAG_PRIORITY_EMERGENCY);
+  ASSERT_TRUE(umHasFlag(&pkt, UM_FLAG_PRIORITY_EMERGENCY));
+  umClearFlag(&pkt, UM_FLAG_WTW_ROUTABLE);
+  ASSERT_TRUE(!umHasFlag(&pkt, UM_FLAG_WTW_ROUTABLE));
+
+  ASSERT_EQ(umGetHopCount(pkt.hops), 0);
+  ASSERT_EQ(umGetMaxHops(pkt.hops), 3);
+  ASSERT_TRUE(umCanRelayLoRa(&pkt));
+
+  umIncrementHopCount(&pkt);
+  umIncrementHopCount(&pkt);
+  umIncrementHopCount(&pkt);
+  ASSERT_EQ(umGetHopCount(pkt.hops), 3);
+  ASSERT_TRUE(!umCanRelayLoRa(&pkt));
+
+  const char* msg = "{\"t\":21.5}";
+  memcpy(pkt.payload, msg, strlen(msg));
+  pkt.payloadLen = (uint8_t)strlen(msg);
+
+  size_t wireLen = umPacketV2WireSize(&pkt);
+  ASSERT_EQ(wireLen, UM_V2_HEADER_SIZE + strlen(msg));
+  ASSERT_TRUE(umIsValidPacketV2(reinterpret_cast<const uint8_t*>(&pkt), wireLen));
+  ASSERT_TRUE(!umIsLegacyPacketV1(reinterpret_cast<const uint8_t*>(&pkt), wireLen));
+
+  // Verify v1 legacy packet is distinct on byte 0
+  MeshPacket legacy;
+  memset(&legacy, 0, sizeof(legacy));
+  legacy.type = MESH_TYPE_DATA;
+  ASSERT_TRUE(umIsLegacyPacketV1(reinterpret_cast<const uint8_t*>(&legacy), sizeof(legacy)));
+  ASSERT_TRUE(!umIsValidPacketV2(reinterpret_cast<const uint8_t*>(&legacy), sizeof(legacy)));
+
+  // HAM 433 MHz frame encode / decode
+  uint8_t hamBuf[255];
+  size_t hamLen = umEncodeHamFrame("PD8JO", &pkt, hamBuf, sizeof(hamBuf));
+  ASSERT_EQ(hamLen, sizeof(UMHamHeader) + wireLen);
+
+  char decodedCallsign[16] = {0};
+  MeshPacketV2 decodedPkt;
+  ASSERT_TRUE(umDecodeHamFrame(hamBuf, hamLen, decodedCallsign, sizeof(decodedCallsign), &decodedPkt));
+  ASSERT_EQ(strcmp(decodedCallsign, "PD8JO"), 0);
+  ASSERT_EQ(decodedPkt.messageId, pkt.messageId);
+  ASSERT_TRUE(umMacEqual(decodedPkt.originWijkMac, MAC_WIJK2));
+  ASSERT_TRUE(umMacEqual(decodedPkt.targetWijkMac, MAC_WIJK1));
+  ASSERT_EQ(decodedPkt.payloadLen, pkt.payloadLen);
+  ASSERT_EQ(memcmp(decodedPkt.payload, pkt.payload, pkt.payloadLen), 0);
+  return true;
+}
+
+// ----------------------------------------------------------------------------
+// 2. SeenMessageCache ring buffer & expiration
+// ----------------------------------------------------------------------------
+static bool test_seen_message_cache() {
+  SeenMessageCache cache(5000);
+  ASSERT_TRUE(!cache.checkAndMark(100, UM_PAYLOAD_DATA, 1000));
+  ASSERT_TRUE(cache.checkAndMark(100, UM_PAYLOAD_DATA, 2000));
+  ASSERT_TRUE(!cache.checkAndMark(100, UM_PAYLOAD_ACK, 2000));
+  ASSERT_TRUE(!cache.checkAndMark(100, UM_PAYLOAD_DATA, 6001));
+
+  cache.clear();
+  cache.setExpiryMs(0);
+  for (uint32_t i = 1; i <= SeenMessageCache::CAPACITY + 5; i++) {
+    ASSERT_TRUE(!cache.checkAndMark(i, UM_PAYLOAD_DATA, i * 10));
+  }
+  ASSERT_EQ(cache.count(), SeenMessageCache::CAPACITY);
+  ASSERT_TRUE(!cache.isSeen(1, UM_PAYLOAD_DATA));
+  ASSERT_TRUE(cache.isSeen(SeenMessageCache::CAPACITY + 5, UM_PAYLOAD_DATA));
+  return true;
+}
+
+// ----------------------------------------------------------------------------
+// 3. lowsecc Crypto (SHA-256 NIST vector, Key Derivation, AES-128-CTR, Ch 112)
+// ----------------------------------------------------------------------------
+static bool test_lowsecc_crypto_and_112() {
+  const uint8_t abc[] = {'a', 'b', 'c'};
+  const uint8_t expectedDigest[32] = {
+    0xba,0x78,0x16,0xbf,0x8f,0x01,0xcf,0xea,0x41,0x41,0x40,0xde,0x5d,0xae,0x22,0x23,
+    0xb0,0x03,0x61,0xa3,0x96,0x17,0x7a,0x9c,0xb4,0x10,0xff,0x61,0xf2,0x00,0x15,0xad
+  };
+  uint8_t digest[32];
+  UMCrypto::sha256(abc, 3, digest);
+  ASSERT_EQ(memcmp(digest, expectedDigest, 32), 0);
+
+  UMCryptoChannel chA1 = UMCrypto::createChannel("neighborhood-north", "salt-A");
+  UMCryptoChannel chA2 = UMCrypto::createChannel("neighborhood-north", "salt-A");
+  UMCryptoChannel chB  = UMCrypto::createChannel("neighborhood-south", "salt-B");
+
+  ASSERT_TRUE(chA1.valid && chA2.valid && chB.valid);
+  ASSERT_EQ(chA1.channelHash, chA2.channelHash);
+  ASSERT_EQ(memcmp(chA1.key, chA2.key, 16), 0);
+  ASSERT_TRUE(chA1.channelHash != chB.channelHash);
+  ASSERT_TRUE(memcmp(chA1.key, chB.key, 16) != 0);
+
+  const char* secretMsg = "SensorTemp=22.4C;Hum=51%;Battery=3.89V;MAC-Wijk";
+  size_t msgLen = strlen(secretMsg);
+
+  MeshPacketV2 pkt;
+  umInitPacketV2(&pkt, chA1.channelHash, 998877u, MAC_WIJK2, MAC_WIJK1, 3, UM_PAYLOAD_SENSOR_JSON, UM_FLAG_WTW_ROUTABLE);
+  umMacCopy(pkt.srcMac, MAC_CLIENT);
+
+  ASSERT_TRUE(UMCrypto::encryptPacketPayload(chA1, &pkt, reinterpret_cast<const uint8_t*>(secretMsg), msgLen));
+  ASSERT_EQ(pkt.payloadLen, msgLen);
+  ASSERT_TRUE(memcmp(pkt.payload, secretMsg, msgLen) != 0);
+
+  uint8_t wrongPlain[UM_MAX_PAYLOAD_SIZE];
+  size_t wrongLen = 0;
+  ASSERT_TRUE(!UMCrypto::decryptPacketPayload(chB, &pkt, wrongPlain, &wrongLen));
+
+  uint8_t plain[UM_MAX_PAYLOAD_SIZE + 1];
+  size_t plainLen = 0;
+  ASSERT_TRUE(UMCrypto::decryptPacketPayload(chA2, &pkt, plain, &plainLen));
+  plain[plainLen] = '\0';
+  ASSERT_EQ(plainLen, msgLen);
+  ASSERT_EQ(memcmp(plain, secretMsg, msgLen), 0);
+
+  // Channel 112 auto-flags PRIORITY_EMERGENCY & WTW_ROUTABLE
+  UMCryptoChannel ch112 = UMCrypto::createEmergency112Channel();
+  ASSERT_TRUE(ch112.isEmergency);
+  MeshPacketV2 emergPkt;
+  umInitPacketV2(&emergPkt, 0, 555u, MAC_WIJK2, MAC_BCAST, 3, UM_PAYLOAD_EMERGENCY_TEXT);
+  const char* sos = "FIRE AT SECTOR 4";
+  ASSERT_TRUE(UMCrypto::encryptPacketPayload(ch112, &emergPkt, reinterpret_cast<const uint8_t*>(sos), strlen(sos)));
+  ASSERT_TRUE(umHasFlag(&emergPkt, UM_FLAG_PRIORITY_EMERGENCY));
+  ASSERT_TRUE(umHasFlag(&emergPkt, UM_FLAG_WTW_ROUTABLE));
+  ASSERT_EQ(emergPkt.channelHash, ch112.channelHash);
+
+  size_t decSosLen = 0;
+  ASSERT_TRUE(UMCrypto::decryptPacketPayload(ch112, &emergPkt, plain, &decSosLen));
+  ASSERT_EQ(decSosLen, strlen(sos));
+  ASSERT_EQ(memcmp(plain, sos, strlen(sos)), 0);
+
+  // Legacy v1 AES-128-CFB128 roundtrip
+  const uint8_t legacyKey[16] = {'M','y','1','6','C','h','a','r','K','e','y','1','2','3','4','!'};
+  const uint8_t legacyIv[16]  = {1,2,3,4,0,0,0,0,0,0,0,0,0,0,0,0};
+  const char* legacyMsg = "{\"cpu_temp\":41.2,\"uptime_ms\":123}";
+  uint8_t cfbEnc[64] = {0}, cfbDec[64] = {0};
+  size_t lLen = strlen(legacyMsg);
+  ASSERT_TRUE(UMCrypto::aes128Cfb128Crypt(legacyKey, legacyIv, true, reinterpret_cast<const uint8_t*>(legacyMsg), lLen, cfbEnc));
+  ASSERT_TRUE(memcmp(cfbEnc, legacyMsg, lLen) != 0);
+  ASSERT_TRUE(UMCrypto::aes128Cfb128Crypt(legacyKey, legacyIv, false, cfbEnc, lLen, cfbDec));
+  ASSERT_EQ(memcmp(cfbDec, legacyMsg, lLen), 0);
+  return true;
+}
+
+// ----------------------------------------------------------------------------
+// 4. PriorityPacketQueue preemption & full-queue eviction
+// ----------------------------------------------------------------------------
+static bool test_priority_queue_preemption() {
+  PriorityPacketQueue q;
+
+  MeshPacketV2 n1, n2, e1, e2;
+  umInitPacketV2(&n1, 1, 10, MAC_WIJK1, MAC_ZERO, 3, UM_PAYLOAD_DATA, UM_FLAG_NONE);
+  umInitPacketV2(&n2, 1, 20, MAC_WIJK1, MAC_ZERO, 3, UM_PAYLOAD_DATA, UM_FLAG_NONE);
+  umInitPacketV2(&e1, 2, 30, MAC_WIJK1, MAC_BCAST, 3, UM_PAYLOAD_EMERGENCY_TEXT, UM_FLAG_PRIORITY_EMERGENCY);
+  umInitPacketV2(&e2, 2, 40, MAC_WIJK1, MAC_BCAST, 3, UM_PAYLOAD_BIOMETRIC_EMERGENCY, UM_FLAG_PRIORITY_EMERGENCY);
+
+  ASSERT_TRUE(q.push(n1, 1));
+  ASSERT_TRUE(q.push(n2, 2));
+  ASSERT_TRUE(q.push(e1, 3));
+  ASSERT_TRUE(q.push(e2, 4));
+  ASSERT_EQ(q.emergencyCount(), 2u);
+
+  PriorityPacketQueue::Item out;
+  ASSERT_TRUE(q.pop(&out));
+  ASSERT_EQ(out.packet.messageId, 30u);
+  ASSERT_TRUE(q.pop(&out));
+  ASSERT_EQ(out.packet.messageId, 40u);
+  ASSERT_TRUE(q.pop(&out));
+  ASSERT_EQ(out.packet.messageId, 10u);
+  ASSERT_TRUE(q.pop(&out));
+  ASSERT_EQ(out.packet.messageId, 20u);
+  ASSERT_TRUE(q.empty());
+
+  for (uint32_t i = 1; i <= PriorityPacketQueue::DEFAULT_CAPACITY; i++) {
+    MeshPacketV2 np;
+    umInitPacketV2(&np, 1, 1000 + i, MAC_WIJK1, MAC_ZERO, 3, UM_PAYLOAD_DATA, UM_FLAG_NONE);
+    ASSERT_TRUE(q.push(np, i));
+  }
+  ASSERT_TRUE(q.full());
+  ASSERT_TRUE(!q.push(n1, 999));
+  ASSERT_TRUE(q.push(e1, 1000));
+  ASSERT_TRUE(q.pop(&out));
+  ASSERT_EQ(out.packet.messageId, 30u);
+  ASSERT_TRUE(q.pop(&out));
+  ASSERT_EQ(out.packet.messageId, 1002u);
+  return true;
+}
+
+// ----------------------------------------------------------------------------
+// 5. UMConfig NVS mock, 5-channel slots, Basic Auth & bounds sanitization
+// ----------------------------------------------------------------------------
+static bool test_um_config() {
+  UMConfig::clearMockStorage();
+  UMConfig cfg;
+  ASSERT_TRUE(cfg.load());
+  ASSERT_TRUE(!cfg.hasStoredConfig());
+  ASSERT_EQ(strcmp(cfg.data().channel, UM_DEFAULT_CHANNEL), 0);
+
+  UMNodeConfig custom;
+  UMConfig::loadDefaults(custom);
+  strcpy(custom.nodeName, "Wijk-Centraal");
+  strcpy(custom.channel, "wijk-centraal");
+  strcpy(custom.salt, "secret-salt-42");
+  custom.maxLoRaHops = 99; // invalid -> clamped to 7
+  strcpy(custom.callsign, "PD8JO");
+  custom.hamEmergency112Relay = true;
+  custom.latitude = 52.3676f;
+  custom.longitude = 4.9041f;
+  custom.channels[2].enabled = true;
+  strcpy(custom.channels[2].channelId, "garden");
+  strcpy(custom.channels[2].salt, "g-salt");
+  strcpy(custom.channels[2].mqttEndpoint, "10.0.0.5:1883/home/garden");
+
+  ASSERT_TRUE(cfg.save(custom));
+  ASSERT_TRUE(cfg.hasStoredConfig());
+
+  UMConfig reloaded;
+  ASSERT_TRUE(reloaded.load());
+  ASSERT_TRUE(reloaded.hasStoredConfig());
+  ASSERT_EQ(strcmp(reloaded.data().nodeName, "Wijk-Centraal"), 0);
+  ASSERT_EQ(strcmp(reloaded.data().callsign, "PD8JO"), 0);
+  ASSERT_EQ(reloaded.data().maxLoRaHops, 7);
+  ASSERT_TRUE(reloaded.data().hamEmergency112Relay);
+  ASSERT_EQ(strcmp(reloaded.data().webUser, "admin"), 0);
+  ASSERT_EQ(strcmp(reloaded.data().webPass, "admin"), 0);
+  ASSERT_TRUE(reloaded.data().channels[0].enabled);
+  ASSERT_EQ(strcmp(reloaded.data().channels[0].channelId, "1"), 0);
+  ASSERT_TRUE(reloaded.data().channels[1].enabled);
+  ASSERT_EQ(strcmp(reloaded.data().channels[1].channelId, "112"), 0);
+  ASSERT_TRUE(reloaded.data().channels[2].enabled);
+  ASSERT_EQ(strcmp(reloaded.data().channels[2].channelId, "garden"), 0);
+  ASSERT_EQ(strcmp(reloaded.data().channels[2].mqttEndpoint, "10.0.0.5:1883/home/garden"), 0);
+  ASSERT_TRUE(reloaded.data().latitude > 52.3f && reloaded.data().longitude > 4.9f);
+
+  ASSERT_TRUE(reloaded.reset());
+  ASSERT_TRUE(!reloaded.hasStoredConfig());
+  return true;
+}
+
+// ----------------------------------------------------------------------------
+// 6. WTWRouter: Telephone-style MAC Prefix Routing, 868 MHz Duty Cycle & 433 HAM
+// ----------------------------------------------------------------------------
+static bool test_wtw_router_868_and_433_ham() {
+  UMCryptoChannel privCh = UMCrypto::createChannel("private-garden", "my-salt");
+  UMCryptoChannel pub1   = UMCrypto::createPublic1Channel();
+  UMCryptoChannel ch112  = UMCrypto::createEmergency112Channel();
+
+  // --- A) 868 MHz ISM Gateway (Wijk 2) ---
+  UMNodeConfig cfg868;
+  UMConfig::loadDefaults(cfg868);
+  cfg868.loraBand = 2; // 868 MHz
+  cfg868.maxLoRaHops = 3;
+
+  WTWRouter r868;
+  r868.begin(cfg868, MAC_WIJK2, privCh);
+
+  // Local-only call (no prefix = 00..00) MUST NOT hit LoRa
+  MeshPacketV2 localOnly;
+  umInitPacketV2(&localOnly, privCh.channelHash, 111, MAC_WIJK2, MAC_ZERO, 3, UM_PAYLOAD_DATA, UM_FLAG_NONE);
+  ASSERT_TRUE(!r868.routeLocalToLoRa(localOnly, 1000, false));
+  ASSERT_EQ(r868.stats().droppedPolicy, 1u);
+
+  // Own-Wijk prefix (targetWijkMac == localWijkMac) MUST NOT hit LoRa
+  MeshPacketV2 ownPrefix;
+  umInitPacketV2(&ownPrefix, privCh.channelHash, 1111, MAC_WIJK2, MAC_WIJK2, 3, UM_PAYLOAD_DATA, UM_FLAG_WTW_ROUTABLE);
+  ASSERT_TRUE(!r868.routeLocalToLoRa(ownPrefix, 1010, false));
+  ASSERT_EQ(r868.stats().droppedPolicy, 2u);
+
+  // Remote Wijk prefix (targetWijkMac == MAC_WIJK1) IS forwarded to LoRa!
+  MeshPacketV2 remoteCall;
+  umInitPacketV2(&remoteCall, privCh.channelHash, 112, MAC_WIJK2, MAC_WIJK1, 3, UM_PAYLOAD_DATA, UM_FLAG_WTW_ROUTABLE);
+  ASSERT_TRUE(r868.routeLocalToLoRa(remoteCall, 1020, false));
+  ASSERT_EQ(r868.stats().forwardedToLoRa, 1u);
+
+  PriorityPacketQueue::Item qItem;
+  ASSERT_TRUE(r868.loraTxQueue().pop(&qItem));
+  ASSERT_EQ(umGetHopCount(qItem.packet.hops), 1);
+  ASSERT_TRUE(umMacEqual(qItem.packet.targetWijkMac, MAC_WIJK1));
+
+  // Duplicate messageId must be blocked
+  ASSERT_TRUE(!r868.routeLocalToLoRa(remoteCall, 1050, false));
+  ASSERT_EQ(r868.stats().droppedLoopOrDup, 1u);
+
+  // Duty cycle exhaustion blocks normal remote call, but 112 Emergency uses reserve
+  r868.dutyCycle().recordTransmission(2000, 35900);
+  MeshPacketV2 normRoutable;
+  umInitPacketV2(&normRoutable, privCh.channelHash, 113, MAC_WIJK2, MAC_WIJK1, 3, UM_PAYLOAD_DATA, UM_FLAG_WTW_ROUTABLE);
+  ASSERT_TRUE(!r868.routeLocalToLoRa(normRoutable, 2100, false));
+  ASSERT_EQ(r868.stats().droppedDutyCycle, 1u);
+
+  MeshPacketV2 emerg112;
+  umInitPacketV2(&emerg112, ch112.channelHash, 114, MAC_WIJK2, MAC_BCAST, 3, UM_PAYLOAD_EMERGENCY_TEXT);
+  const char* helpText = "SOS Wijk2";
+  UMCrypto::encryptPacketPayload(ch112, &emerg112, reinterpret_cast<const uint8_t*>(helpText), strlen(helpText));
+  ASSERT_TRUE(r868.routeLocalToLoRa(emerg112, 2200, false));
+
+  // Loop prevention on LoRa RX: own originWijkMac dropped; neighbor Wijk1 accepted
+  MeshPacketV2 ownLoop = emerg112;
+  ownLoop.messageId = 999;
+  ASSERT_TRUE(!r868.routeLoRaToLocal(ownLoop, 3000));
+
+  MeshPacketV2 neighborPkt = emerg112;
+  umMacCopy(neighborPkt.originWijkMac, MAC_WIJK1);
+  umMacCopy(neighborPkt.targetWijkMac, MAC_WIJK2);
+  neighborPkt.messageId = 777;
+  neighborPkt.hops = umMakeHops(1, 3);
+  ASSERT_TRUE(r868.routeLoRaToLocal(neighborPkt, 3100));
+  ASSERT_EQ(r868.stats().injectedToMesh, 1u);
+
+  // --- B) 433 MHz HAM_MODE Strict Gateway Protection Rule ---
+  UMNodeConfig cfg433;
+  UMConfig::loadDefaults(cfg433);
+  cfg433.loraBand = 1; // 433 MHz HAM_MODE
+  strcpy(cfg433.callsign, "PD8JO");
+  cfg433.hamEmergency112Relay = false;
+
+  WTWRouter r433;
+  r433.begin(cfg433, MAC_WIJK2, privCh);
+
+  // Private encrypted lowsecc packet MUST BE BLOCKED on 433 MHz
+  MeshPacketV2 privRoutable;
+  umInitPacketV2(&privRoutable, privCh.channelHash, 201, MAC_WIJK2, MAC_WIJK1, 3, UM_PAYLOAD_DATA, UM_FLAG_WTW_ROUTABLE);
+  ASSERT_TRUE(!r433.routeLocalToLoRa(privRoutable, 4000, true));
+
+  // 112 Emergency blocked while hamEmergency112Relay == false
+  MeshPacketV2 emergForHam;
+  umInitPacketV2(&emergForHam, ch112.channelHash, 202, MAC_WIJK2, MAC_BCAST, 3, UM_PAYLOAD_EMERGENCY_TEXT);
+  UMCrypto::encryptPacketPayload(ch112, &emergForHam, reinterpret_cast<const uint8_t*>(helpText), strlen(helpText));
+  ASSERT_TRUE(!r433.routeLocalToLoRa(emergForHam, 4100, false));
+
+  // When hamEmergency112Relay == true, 112 is DECRYPTED to plaintext before 433 MHz TX!
+  cfg433.hamEmergency112Relay = true;
+  r433.begin(cfg433, MAC_WIJK2, privCh);
+  ASSERT_TRUE(!r433.routeLocalToLoRa(privRoutable, 4200, true));
+
+  // Public Channel 1 with remote Wijk prefix IS decrypted to plaintext for 433 MHz HAM_MODE!
+  MeshPacketV2 pub1Pkt;
+  umInitPacketV2(&pub1Pkt, pub1.channelHash, 203, MAC_WIJK2, MAC_WIJK1, 3, UM_PAYLOAD_CHAT_TEXT, UM_FLAG_WTW_ROUTABLE);
+  const char* pubText = "Public Ch1 HAM prefix test";
+  UMCrypto::encryptPacketPayload(pub1, &pub1Pkt, reinterpret_cast<const uint8_t*>(pubText), strlen(pubText));
+  ASSERT_TRUE(r433.routeLocalToLoRa(pub1Pkt, 4250, false));
+  ASSERT_TRUE(r433.loraTxQueue().pop(&qItem));
+  ASSERT_TRUE(umHasFlag(&qItem.packet, UM_FLAG_UNENCRYPTED_HAM));
+  ASSERT_EQ(qItem.packet.payloadLen, strlen(pubText));
+  ASSERT_EQ(memcmp(qItem.packet.payload, pubText, strlen(pubText)), 0);
+
+  // Public Channel 1 LOCAL ONLY (00..00 prefix) MUST NOT cross 433 MHz LoRa!
+  MeshPacketV2 pub1Local;
+  umInitPacketV2(&pub1Local, pub1.channelHash, 204, MAC_WIJK2, MAC_ZERO, 3, UM_PAYLOAD_CHAT_TEXT, UM_FLAG_NONE);
+  UMCrypto::encryptPacketPayload(pub1, &pub1Local, reinterpret_cast<const uint8_t*>(pubText), strlen(pubText));
+  ASSERT_TRUE(!r433.routeLocalToLoRa(pub1Local, 4260, false));
+
+  // 112 Emergency allowed and decrypted!
+  ASSERT_TRUE(r433.routeLocalToLoRa(emergForHam, 4300, false));
+  ASSERT_TRUE(r433.loraTxQueue().pop(&qItem));
+  ASSERT_TRUE(umHasFlag(&qItem.packet, UM_FLAG_UNENCRYPTED_HAM));
+  ASSERT_TRUE(umMacIsBroadcast(qItem.packet.targetWijkMac));
+  ASSERT_EQ(qItem.packet.payloadLen, strlen(helpText));
+  ASSERT_EQ(memcmp(qItem.packet.payload, helpText, strlen(helpText)), 0);
+  return true;
+}
+
+// ----------------------------------------------------------------------------
+// 7. Phase 5 Companion Codec & Biometric Emergency (0x10)
+// ----------------------------------------------------------------------------
+static bool test_companion_protocol() {
+  UMBiometricEmergencyPayload bio;
+  bio.eventType = UM_BIO_FALL_DETECTED;
+  bio.heartRateBpm = 142;
+  bio.confidencePct = 95;
+  bio.reserved = 0;
+  bio.latE7 = 523676000;
+  bio.lonE7 = 49041000;
+  bio.timestampUtc = 1796661600u;
+
+  uint8_t frame[128];
+  size_t frameLen = UMCompanionCodec::encodeFrame(
+    UM_PAYLOAD_BIOMETRIC_EMERGENCY,
+    UM_COMP_CH_EMERGENCY_112,
+    reinterpret_cast<const uint8_t*>(&bio),
+    sizeof(bio),
+    frame,
+    sizeof(frame)
+  );
+  ASSERT_EQ(frameLen, sizeof(UMCompanionFrameHeader) + sizeof(UMBiometricEmergencyPayload) + 2);
+
+  UMCompanionFrameHeader hdr;
+  uint8_t decoded[64];
+  ASSERT_TRUE(UMCompanionCodec::decodeFrame(frame, frameLen, &hdr, decoded, sizeof(decoded)));
+  ASSERT_EQ(hdr.sensorType, SENSOR_TYPE_BIOMETRIC_EMERGENCY);
+  ASSERT_EQ(hdr.targetChannel, UM_COMP_CH_EMERGENCY_112);
+
+  UMBiometricEmergencyPayload parsedBio;
+  ASSERT_TRUE(UMCompanionCodec::validateBiometricPayload(decoded, hdr.payloadLen, &parsedBio));
+  ASSERT_EQ(parsedBio.heartRateBpm, 142);
+  ASSERT_EQ(parsedBio.latE7, 523676000);
+
+  frame[frameLen - 1] ^= 0xFF;
+  ASSERT_TRUE(!UMCompanionCodec::decodeFrame(frame, frameLen, &hdr, decoded, sizeof(decoded)));
+  return true;
+}
+
+// ----------------------------------------------------------------------------
+// 8. Public Channel 1 & MAC-Keyed WijkDirectory (5-minute discovery)
+// ----------------------------------------------------------------------------
+static bool test_public_channel_1_and_wijk_directory() {
+  UMCryptoChannel pub1 = UMCrypto::createPublic1Channel();
+  UMCryptoChannel ch112 = UMCrypto::createEmergency112Channel();
+  ASSERT_TRUE(pub1.valid);
+  ASSERT_TRUE(UMCrypto::isPublicChannelName(pub1.channelName));
+  ASSERT_TRUE(!pub1.isEmergency);
+  ASSERT_TRUE(pub1.channelHash != ch112.channelHash);
+
+  WijkDirectory dir;
+  ASSERT_EQ(dir.count(), 0u);
+
+  UMWijkBeaconPayload b1 = {};
+  umMacCopy(b1.wijkMac, MAC_WIJK1);
+  strcpy(b1.wijkName, "Wijk-1");
+  b1.latE7 = 523676000;
+  b1.lonE7 = 49041000;
+  b1.role = MESH_WTW_GATEWAY;
+  b1.hops = 1;
+  b1.clientCount = 3;
+
+  ASSERT_TRUE(dir.upsert(b1, 1000));
+  ASSERT_EQ(dir.count(), 1u);
+
+  b1.clientCount = 5;
+  ASSERT_TRUE(dir.upsert(b1, 301000));
+  ASSERT_EQ(dir.count(), 1u);
+  const UMWijkEntry* e1 = dir.find(MAC_WIJK1);
+  ASSERT_TRUE(e1 != nullptr);
+  ASSERT_EQ(e1->responseCount, 2u);
+  ASSERT_EQ(e1->clientCount, 5);
+  ASSERT_EQ(strcmp(e1->wijkName, "Wijk-1"), 0);
+  ASSERT_TRUE(e1->latitude() > 52.36f && e1->latitude() < 52.37f);
+
+  UMWijkBeaconPayload b2 = {};
+  umMacCopy(b2.wijkMac, MAC_WIJK2);
+  strcpy(b2.wijkName, "Wijk-2");
+  b2.latE7 = 520907000;
+  b2.lonE7 = 51214000;
+  b2.role = MESH_WTW_GATEWAY;
+  ASSERT_TRUE(dir.upsert(b2, 302000));
+  ASSERT_EQ(dir.count(), 2u);
+  ASSERT_TRUE(dir.find(MAC_WIJK2) != nullptr);
+  return true;
+}
+
+// ----------------------------------------------------------------------------
+// 9. ClientDirectory: Track Last 25 Active Clients with LRU Eviction
+// ----------------------------------------------------------------------------
+static bool test_client_directory_last_25() {
+  ClientDirectory cdir;
+  ASSERT_EQ(cdir.count(), 0u);
+
+  // Reject zero and broadcast MACs
+  ASSERT_TRUE(!cdir.upsert(MAC_ZERO, "zero", 100));
+  ASSERT_TRUE(!cdir.upsert(MAC_BCAST, "bcast", 100));
+  ASSERT_EQ(cdir.count(), 0u);
+
+  // Fill up to 25 clients
+  for (uint8_t i = 1; i <= UM_MAX_ACTIVE_CLIENTS; i++) {
+    uint8_t cmac[6] = {0xAA, 0xBB, 0xCC, 0x00, 0x01, i};
+    char nm[16];
+    snprintf(nm, sizeof(nm), "Sensor-%u", (unsigned)i);
+    ASSERT_TRUE(cdir.upsert(cmac, nm, (uint32_t)i * 1000u));
+  }
+  ASSERT_EQ(cdir.count(), 25u);
+
+  // Updating client #1 refreshes lastSeenMs & increments msgCount without changing count
+  uint8_t c1[6] = {0xAA, 0xBB, 0xCC, 0x00, 0x01, 1};
+  ASSERT_TRUE(cdir.upsert(c1, nullptr, 99000u));
+  ASSERT_EQ(cdir.count(), 25u);
+  const UMClientEntry* e1 = cdir.find(c1);
+  ASSERT_TRUE(e1 != nullptr);
+  ASSERT_EQ(e1->msgCount, 2u);
+  ASSERT_EQ(strcmp(e1->nodeName, "Sensor-1"), 0); // Name preserved when nullptr passed
+
+  // Adding 26th client must evict the oldest (client #2 @ 2000ms), keeping #1 (@ 99000ms)!
+  uint8_t c26[6] = {0xAA, 0xBB, 0xCC, 0x00, 0x01, 26};
+  ASSERT_TRUE(cdir.upsert(c26, "Sensor-26", 100000u));
+  ASSERT_EQ(cdir.count(), 25u);
+  ASSERT_TRUE(cdir.find(c1) != nullptr);
+  ASSERT_TRUE(cdir.find(c26) != nullptr);
+  uint8_t c2[6] = {0xAA, 0xBB, 0xCC, 0x00, 0x01, 2};
+  ASSERT_TRUE(cdir.find(c2) == nullptr);
+  return true;
+}
+
+int main() {
+  printf("=== UniversalMesh v%s Native Unit Tests ===\n", UM_VERSION);
+
+  RUN_TEST(test_packet_v2_and_ham_framing);
+  RUN_TEST(test_seen_message_cache);
+  RUN_TEST(test_lowsecc_crypto_and_112);
+  RUN_TEST(test_priority_queue_preemption);
+  RUN_TEST(test_um_config);
+  RUN_TEST(test_wtw_router_868_and_433_ham);
+  RUN_TEST(test_companion_protocol);
+  RUN_TEST(test_public_channel_1_and_wijk_directory);
+  RUN_TEST(test_client_directory_last_25);
+
+  printf("\nResult: %d/%d tests passed.\n", gTestsRun - gTestsFailed, gTestsRun);
+  return (gTestsFailed == 0) ? 0 : 1;
+}

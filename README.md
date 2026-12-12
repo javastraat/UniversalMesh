@@ -1,110 +1,139 @@
-## Need a GUI  and more examples?
-**For more examples (Lilygo, esp32, esp8266, etc) please check out https://github.com/javastraat/UniversalMesh-Gui**
+## Need a GUI and more examples?
+**For more examples (LilyGO, ESP32, ESP8266, etc.) please check out https://github.com/javastraat/UniversalMesh-Gui**
 
 ---
 
-# UniversalMesh (v1.0.0)
+![UniversalMesh v2.0.0-beta.1 LoRaEx Hero](docs/images/universalmesh_v2_hero.jpg)
 
-A lightweight, Layer-3 mesh networking protocol built on top of ESP-NOW for ESP32 and ESP8266. UniversalMesh eliminates the need for per-device Wi-Fi credentials by utilizing a single **Coordinator** that acts as a transparent bridge between your low-power RF mesh and your MQTT broker.
+# UniversalMesh `v2.0.0-beta.1` — LoRaEx Edition
 
-## 🚀 Key Features
-* **MQTT-Native Bridge:** The Coordinator seamlessly translates raw ESP-NOW mesh traffic directly into MQTT topics (`mesh/telemetry/[MAC]`).
-* **Zero-Config Nodes:** Sensors automatically sweep Wi-Fi channels to discover the Coordinator in the background. No hardcoded MAC addresses required.
-* **Deep-Sleep Optimized:** Nodes cache the Coordinator's routing data in RTC memory, allowing them to wake up, transmit, and sleep in under 100ms.
-* **Auto-Relay & Self-Healing:** Every powered node acts as a TTL-based repeater to extend range. Packets dynamically find their path without fixed routing tables.
-* **De-duplication:** Built-in Message ID tracking prevents broadcast storms.
-* **Modular Architecture:** Clean separation between the RF-layer (`UniversalMesh`) and the IT-layer (`UniversalMeshCoordinator`).
-* **Hardware AES-128 Encryption:** Opt-in secure communications using the ESP32's native hardware crypto-engine.
-* **Auto-NTP Timestamping:** The Coordinator automatically syncs with `pool.ntp.org` and seamlessly injects precise UNIX timestamps (`"ts": 17...`) into incoming Node JSON payloads.
+A lightweight, deterministic Layer-3 mesh networking protocol built on **ESP-NOW** and **LoRa (`LoRaEx`)** for ESP32 and ESP8266. UniversalMesh bridges local ultra-low-latency 2.4 GHz ESP-NOW neighborhood ("Wijk") meshes with MQTT brokers and long-range **strictly-LoRa Wijk-to-Wijk (`wtwgateway`) backbones**, featuring **MAC-based telephone-style prefix addressing**, **client registration (last 25 active clients)**, **`lowsecc` 5-channel cryptographic isolation**, a high-priority **`112` Emergency Channel**, **5-minute Wijk Discovery with GPS coordinates**, and **433 MHz Amateur Radio (`HAM_MODE`)** compliance.
 
 ---
 
-## 🏗 Architecture
-The network topology is a Star-Mesh hybrid. The network consists of a **Coordinator** (the bridge) and multiple **Nodes** (Sensors, Relays, or Displays). Nodes use the mesh to find the best path, but the logical flow is always Northbound (to the Coordinator/MQTT) or Southbound (from MQTT to a specific node).
+## 🏗 Architecture & Communication Flow
 
-### Packet Structure
-The protocol relies on a highly efficient packed struct for routing and payload delivery.
+![UniversalMesh v2.0.0-beta.1 LoRaEx Architecture](docs/images/universalmesh_v2_architecture.jpg)
+
+UniversalMesh separates the network into clean reusable libraries (`lib/UniversalMesh/` for the RF/routing/crypto/Web-UI stack and `lib/UniversalMeshCoordinator/` for the IT/MQTT/WTW gateway bridge) so the entire communication stack can be dropped directly into other firmware projects.
+
+### Telephone-Style MAC Addressing & Prefix Dialing
+Instead of manually assigning colliding numeric neighborhood IDs, every Wijk and Client uses its **6-byte hardware MAC address** as its globally unique canonical identifier:
+
+| Role | Canonical ID | How It Works |
+| :--- | :--- | :--- |
+| **Wijk Coordinator / Gateway** | Coordinator MAC (`originWijkMac` / `targetWijkMac`) | Scales effortlessly to 2,000+ Wijks across the Netherlands and beyond with zero central registry. |
+| **Sensor / Client Node** | Client MAC (`srcMac` / `destMac`) | Automatically registers with its local Wijk Coordinator (`0x23`/`0x24`). Coordinators track the **last 25 active clients** (`ClientDirectory`). |
+
+Just like dialing a telephone number:
+* **Local Wijk Call (no prefix, `targetWijkMac = 00:00:00:00:00:00`):** Stays strictly inside the local 2.4 GHz ESP-NOW mesh and **never** consumes LoRa airtime.
+* **Wijk-to-Wijk Prefix Call (`targetWijkMac = <Remote Coordinator MAC>`):** Dialing a known Wijk prefix from the dropdown routes strictly over **LoRa** (`UM_STRICT_WTW_LORA=1`) to that remote Wijk — either to the whole Wijk (`destMac = FF:FF:FF:FF:FF:FF`) or directly to a **specific client MAC** inside that remote Wijk!
+* **Emergency `112` Broadcast (`targetWijkMac = FF:FF:FF:FF:FF:FF`):** Preempts all queues and **always broadcasts to every Wijk** over ESP-NOW and LoRa.
+
+---
+
+## 🚀 Key Features in `v2.0.0-beta.1`
+
+* **Strict Wijk-to-Wijk LoRa Backbone (`LoRaEx` + `UM_STRICT_WTW_LORA=1`):**
+  * `RadioLib`-powered **SX1262** (868 MHz ISM with sliding 1-hour 1% `DutyCycleTracker`) and **SX1278** (433 MHz `HAM_MODE` @ 433.775 MHz SF9 BW125 with plaintext Callsign framing and strict private-channel block).
+  * Decoupled FreeRTOS task (`UM_LoRaEx`) with thread-safe priority queues and 3x ESP-NOW retry escalation.
+* **5-Channel `lowsecc` Architecture (SHA-256 + AES-128-CTR):**
+  * **Slot 1 — Channel `1` (Default Public):** Open default public channel; the last received public message is displayed live on the Status page and OLED.
+  * **Slot 2 — Channel `112` (Emergency):** System-wide emergency channel with `PRIORITY_EMERGENCY` queue preemption and all-Wijk broadcast.
+  * **Slots 3–5 — 3 Custom Private Channels:** User-configurable `Channel ID`, `Salt`, and per-channel `MQTT Endpoint` (either a topic prefix or dedicated `host:port/topic` broker).
+* **Periodic Wijk Discovery (Every 5 Minutes, with Lat/Lon):**
+  * Gateways and Coordinators exchange `UM_PAYLOAD_WIJK_DISCOVERY_REQ` (`0x21`) / `RESP` (`0x22`) beacons carrying `wijkMac`, friendly `wijkName`, `latitude`/`longitude`, `clientCount`, `role`, and `hops`.
+  * `WijkDirectory` dynamically populates the Web-UI's **Wijk Prefix dropdown** and is immediately shared with newly registered local clients.
+* **Automatic Client Registration (`ClientDirectory`, Last 25 Active Clients):**
+  * Clients (`MESH_NODE`) send `UM_PAYLOAD_CLIENT_REG_REQ` (`0x23`) on boot and every 60 seconds; Coordinators reply with `UM_PAYLOAD_CLIENT_REG_ACK` (`0x24`) + known Wijk prefixes and keep an LRU table of the last 25 active clients.
+* **Zero-CDN Tabbed Web-UI with HTTP Basic Auth (`UMWebConfig`):**
+  * **Tab 1 (`/` — Status & Chat):** Live radio/mesh/LoRa telemetry, Channel `1` last public message, Active Registered Clients table, Discovered Wijk Prefixes table, and a **Telephone-Style Prefix Chat Dialer** (select Channel, pick Wijk Prefix from discovered Wijks, optional Target Client MAC).
+  * **Tab 2 (`/config`, `/save`, `/reset`, `/reboot`):** Protected by **HTTP Basic Authentication** (default `admin` / `admin`), configuring Node/Wijk Name, Latitude/Longitude, HAM Callsign, 433 MHz 112 Relay, Wi-Fi channel, Max LoRa Hops, all 5 channels, and admin credentials in NVS.
+* **Built-In Status Display (`UMStatusDisplay`):**
+  * Zero-external-dependency auto-probing driver for **I2C SSD1306 OLED** (TTGO LoRa32 V2.1, T-Beam, Heltec V2/V3) and **SPI ST7789 TFT** (TTGO T-Display), showing live Wijk short MAC, active client count, IP, TX/RX/FWD counters, LoRa band, and `112` alert banners.
+* **Phase 5 Companion Protocol (`UM_PLUGIN_COMPANION`):**
+  * CRC-16/CCITT binary framing, Nordic UART Service (NUS) UUIDs, and `UMBiometricEmergencyPayload` (`0x10`).
+* **Full v1 Backward Compatibility:**
+  * Legacy v1 `MeshPacket` (`0x12`–`0x18`, AES-128-CFB128) nodes and coordinators remain wire-compatible alongside v2 packets (`version` nibble `1` vs `2`).
+
+---
+
+## 📦 Packet Structure (`MeshPacketV2` — 36-Byte Header + 200-Byte Payload)
+
+Every v2 packet fits within both the 250-byte ESP-NOW limit (**236 bytes**) and the 255-byte LoRa FIFO including the 12-byte HAM callsign header (**248 bytes**):
 
 | Field | Size (bytes) | Description |
 | :--- | :--- | :--- |
-| `type` | 1 | Message Type |
-| `ttl` | 1 | Time-To-Live (hop limit), decremented at each relay. |
-| `msgId` | 4 | Unique Message ID for de-duplication. |
-| `destMac` | 6 | Destination node's MAC address (or broadcast `FF:FF:FF:FF:FF:FF`). |
-| `srcMac` | 6 | Originating node's MAC address. |
-| `appId` | 1 | Application multiplexer (e.g., `0x01` Text, `0x03` Sensor Data). |
-| `payloadLen`| 1 | Length of the actual payload. |
-| `payload` | 200 | Raw data buffer for the application. (ArduinoJson friendly!) |
+| `versionFlags` | 1 | Upper 4 bits: Version (`2`). Lower 4 bits: Flags (`PRIORITY_EMERGENCY`, `WTW_ROUTABLE`, `UNENCRYPTED_HAM`, `ACK_REQ`). |
+| `channelHash` | 2 | Unencrypted 16-bit SHA-256 prefix hash for fast channel filtering. |
+| `messageId` | 4 | Random 32-bit UUID for deduplication (`SeenMessageCache`) & CTR nonce. |
+| `originWijkMac` | 6 | Originating Wijk Coordinator MAC (`00..00` if unregistered local client). |
+| `targetWijkMac` | 6 | Target Wijk Prefix MAC (`00..00` = local Wijk only, `FF..FF` = all Wijks / `112`). |
+| `hops` | 1 | Upper 4 bits: `HopCount`. Lower 4 bits: `MaxHops` (1–7). |
+| `payloadType` | 1 | `0x01` JSON, `0x03` Chat, `0x0F` Emergency Text, `0x10` Biometric 112, `0x21`/`0x22` Wijk Discovery, `0x23`/`0x24` Client Registration. |
+| `ttl` | 1 | Local ESP-NOW relay hop limit. |
+| `srcMac` | 6 | Originating Client/Node hardware MAC. |
+| `destMac` | 6 | Destination Client MAC (`FF..FF` = Coordinator / all clients in target Wijk). |
+| `appId` | 1 | Application multiplexer (`0x01` Chat, `0x03` Telemetry, `0x10` Emergency). |
+| `payloadLen` | 1 | Actual payload byte length (`<= 200`). |
+| `payload` | 0–200 | AES-128-CTR ciphertext (or plaintext on 433 MHz `HAM_MODE` for Public Ch `1` / `112`). |
 
 ---
-## Message Types
-| name | opcode | description |
-| :--- | :--- | :--- |
-| MESH_TYPE_PING |0x12 | Ping and discovery sweep |
-| MESH_TYPE_PONG | 0x13 | reply to PING |
-| MESH_TYPE_ACK  | 0x14 | Acknowledgement |
-| MESH_TYPE_DATA | 0x15 | Data packet |
-| MESH_TYPE_KEY_REQ | 0x16 | Node asks for key, Coordinator replies with key |
-| MESH_TYPE_SECURE_DATA | 0x17 | Secure Data packet, Coordinator decrypts and forwards |
-| MESH_TYPE_PARANOID_DATA | 0x18 | Secure Data packet, Coordinator acts as a dumb pipe (End-to-End Encrypted E2EE) |
-
-## 📡 The Coordinator: ESP-NOW ↔ MQTT
-The production Coordinator utilizes the `UniversalMeshCoordinator` extension. It listens for incoming `DATA` packets from the mesh and automatically bridges them to MQTT.
-
-* **Incoming Mesh Data:** Automatically published to `mesh/telemetry/[SRC_MAC]/[APP_ID]`
-* **Node Discovery:** When a node broadcasts a `PING` with its device name, the Coordinator logs the discovery.
-
----
-
 
 ## 💻 Installation & Project Structure
-This project uses a modular `platformio.ini` setup to keep environments clean for contributors.
 
 1. Clone the repository.
-2. Provide your Wi-Fi and MQTT credentials by copying `include/secrets.example.h` to `include/secrets.h`.
-3. Select your desired environment from the `ini/` configurations.
+2. Copy `include/secrets.example.h` to `include/secrets.h` and enter your Wi-Fi / MQTT credentials (`secrets.h` is gitignored).
+3. Copy `include/config.example.h` to `include/config.h` to set compile-time defaults (`UM_DEFAULT_NODE_NAME`, `UM_DEFAULT_LATITUDE`, `UM_DEFAULT_LONGITUDE`, `UM_DEFAULT_CALLSIGN`, `UM_DEFAULT_HAM_112_RELAY`, `UM_DEFAULT_WEB_USER`/`PASS`).
+4. Build and flash using the modular PlatformIO environments in `ini/`.
 
 ### Directory Layout
-* `examples/coordinators/` - Mesh Coordinators and Production MQTT bridges.
-* `examples/sensors/` - Mesh nodes
-* `lib/UniversalMesh/` - The core ESP-NOW routing protocol.
-* `lib/UniversalMeshCoordinator/` - The MQTT/Wi-Fi bridging extension.
+* `lib/UniversalMesh/` — Core HAL (`ITransport`, `EspNowTransport`), `UMPacket.h`, `SeenMessageCache`, `UMCrypto`, `PriorityPacketQueue`, `UMConfig`, `UMWebConfig`, `UMStatusDisplay`, `WijkDirectory`, `ClientDirectory`, `LoRaTransport`, `WTWRouter`, `LoRaTaskRunner`, `CompanionProtocol`.
+* `lib/UniversalMeshCoordinator/` — MQTT/Wi-Fi + per-channel endpoint + WTW LoRa gateway coordinator extension.
+* `examples/gateways/wtw_gateway.cpp` — Wijk-to-Wijk LoRaEx Gateway (TTGO LoRa32 V2.1 / Heltec V2 & V3) with OLED & Web-UI.
+* `examples/coordinators/coordinator_v2.cpp` — v2 ESP-NOW ↔ MQTT Coordinator with Web-UI & OLED/TFT.
+* `examples/clients/client_web_chat.cpp` — ESP32 / ESP32-C6 Web Chat Client with auto Wijk registration & telephone prefix dialer.
+* `examples/sensors/sensor_v2_lowsecc.cpp` — Deep-sleep v2 `lowsecc` telemetry sensor.
+* `docs/announce_v2_beta.html` — Release announcement blog post (Medium copy/paste ready).
+* `test/test_um_v2/` — Native C++ unit test suite (`pio test -e native`).
 
-## 🛠 Build & Flash
-Dont forget to adjust the **secrets.h**
-```C++
-#ifndef SECRETS_H
-#define SECRETS_H
+---
 
-#define WIFI_SSID "YOUR SSID HERE"
-#define WIFI_PASS "YOUR PASSWORD HERE"
-
-#define MQTT_BROKER "MQTT BROKER IP HERE" // Your Home Assistant or Mosquitto IP
-#define MQTT_PORT   1883
-#define MQTT_USER "your_ha_username"
-#define MQTT_PASS "your_ha_password"
-
-#define MESH_SECURE_KEY "MySuperSecretKey" // 16 chars, in case you want DATA_Secure
-
-#endif
-```
-
-Use PlatformIO to build and upload to your specific hardware, currently this only supports esp32-c6, for more platformio.ini's go to **https://github.com/javastraat/UniversalMesh-Gui**
+## 🛠 Build, Flash & Test
 
 ```bash
-# Build the production ESP32-C6 Coordinator
-pio run -e coordinator_c6 -t upload -t monitor
+# Run native C++ unit tests (Packet v2, lowsecc, Queue, Config, WTWRouter, WijkDirectory, ClientDirectory, Companion)
+pio test -e native
 
-# Build a generic ESP32 sensor node
-pio run -e sensor_node_c6 -t upload -t monitor
+# TTGO LoRa32 V2.1 Wijk-to-Wijk Gateway (433 MHz HAM_MODE or 868 MHz ISM, OLED 21/22, Strict LoRa WTW)
+pio run -e ttgo_wtw_433_ham -t upload
+pio run -e ttgo_wtw_868 -t upload
+
+# Heltec WiFi LoRa 32 V3 (868 MHz SX1262) or V2 (433 MHz SX1278 HAM_MODE)
+pio run -e heltec_wtw_868 -t upload
+pio run -e heltec_wtw_433_ham -t upload
+
+# ESP32-C6 / ESP32 Web Chat Client (registers with local Wijk, prefix-dials remote Wijks)
+pio run -e esp_client_c6 -t upload
+pio run -e esp_client -t upload
+
+# Generic ESP32 v2 Coordinator & Deep-Sleep Sensor
+pio run -e esp_coordinator -t upload
+pio run -e esp_sensor -t upload
+
+# Legacy v1 ESP32-C6 environments (backward-compatible)
+pio run -e coordinator_c6 -t upload
+pio run -e sensor_node_c6 -t upload
 ```
 
+---
+
 ## ⚙️ Development Stack
-* **Core Logic:** C++17 (Arduino/ESP-IDF)
-* **dev and test Hardware:** ESP32-C6 (RISC-V)
+* **Core Logic:** C++17 (Arduino / ESP-IDF 4.x, 5.x & 6.x compatible)
+* **Tested Hardware:** TTGO LoRa32 V2.1 (433 MHz SX1278 + SSD1306 OLED), Heltec WiFi LoRa 32 V2/V3, ESP32-C6 (RISC-V)
+* **LoRa Stack:** RadioLib 7.x
 * **Bridge Protocol:** MQTT 3.1.1 via PubSubClient
 * **Serialization:** ArduinoJson 7.x
-* **Build Environment:** PlatformIO on Fedora 43
 
 ## ⚖️ License
 Licensed under the Apache License, Version 2.0.

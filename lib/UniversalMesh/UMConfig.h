@@ -1,0 +1,69 @@
+#ifndef UM_CONFIG_H
+#define UM_CONFIG_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include "UMBuildConfig.h"
+
+/**
+ * @brief Single channel configuration slot.
+ *        Slot 0 = Public Channel "1" (always enabled)
+ *        Slot 1 = Emergency Channel "112" (always enabled, broadcast to all Wijks)
+ *        Slots 2..4 = User-configurable lowsecc channels with optional per-channel MQTT endpoint.
+ */
+struct UMChannelSlot {
+  bool enabled;
+  char channelId[24];
+  char salt[32];
+  char mqttEndpoint[64]; // Optional topic prefix (e.g. "mesh/garden") or "host:port/topic"
+};
+
+/**
+ * @brief Persistent node & gateway configuration stored in ESP32 NVS.
+ *        Canonical Wijk ID is the Coordinator's 6-byte hardware MAC address;
+ *        Canonical Client ID is the Node's 6-byte hardware MAC address.
+ */
+struct UMNodeConfig {
+  char          channel[32];          // Active primary channel (default "1")
+  char          salt[32];             // Active primary channel salt
+  char          nodeName[24];         // Friendly human-readable label for this Wijk or Client
+  float         latitude;             // WGS84 latitude (-90..90)
+  float         longitude;            // WGS84 longitude (-180..180)
+  char          callsign[16];         // Amateur radio callsign (433 MHz HAM_MODE)
+  uint8_t       role;                 // 0=Client/Sensor, 1=Coordinator, 2=WTW Gateway
+  uint8_t       loraBand;             // 0=None, 1=433 MHz (HAM), 2=868 MHz (ISM)
+  uint8_t       maxLoRaHops;          // Max LoRa hops (default 3)
+  uint8_t       wifiChannel;          // Preferred ESP-NOW / Wi-Fi channel (1..13)
+  bool          hamEmergency112Relay; // Allow decrypted 112 relay on 433 MHz HAM band
+  char          webUser[24];          // HTTP Basic Auth username (default "admin")
+  char          webPass[24];          // HTTP Basic Auth password (default "admin")
+  UMChannelSlot channels[UM_MAX_CHANNELS];
+  bool          configured;           // True when explicitly persisted in NVS
+};
+
+class UMConfig {
+  public:
+    UMConfig();
+
+    static void loadDefaults(UMNodeConfig& cfg);
+    static void sanitize(UMNodeConfig& cfg);
+
+    bool load();
+    bool save();
+    bool save(const UMNodeConfig& cfg);
+    bool reset();
+    bool hasStoredConfig() const;
+
+    UMNodeConfig& data() { return _cfg; }
+    const UMNodeConfig& data() const { return _cfg; }
+
+#if !defined(ESP32)
+    static void clearMockStorage();
+#endif
+
+  private:
+    UMNodeConfig _cfg;
+    bool         _storedInNvs;
+};
+
+#endif // UM_CONFIG_H

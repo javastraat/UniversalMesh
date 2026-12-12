@@ -1,125 +1,222 @@
 #ifndef UNIVERSAL_MESH_H
 #define UNIVERSAL_MESH_H
 
+#if defined(ARDUINO)
+
 #include <Arduino.h>
+#include "UMBuildConfig.h"
+#include "UMPacket.h"
+#include "ITransport.h"
+#include "EspNowTransport.h"
+#include "SeenMessageCache.h"
+#include "UMCrypto.h"
+#include "PriorityPacketQueue.h"
+#include "UMConfig.h"
+#include "WijkDirectory.h"
+#include "ClientDirectory.h"
 
-#include <mbedtls/aes.h>
-
-#if defined(ESP8266)
-  #include <ESP8266WiFi.h>
-  #include <espnow.h>
-#elif defined(ESP32)
-  #include <WiFi.h>
-  #include <esp_now.h>
-  #include <esp_wifi.h>
-#endif
-#ifdef UM_DEBUG_MODE
-  #define UM_DEBUG_PRINT(...) Serial.print(__VA_ARGS__)
-  #define UM_DEBUG_PRINTLN(...) Serial.println(__VA_ARGS__)
-  #define UM_DEBUG_PRINTF(...) Serial.printf(__VA_ARGS__)
-#else
-  #define UM_DEBUG_PRINT(...)
-  #define UM_DEBUG_PRINTLN(...)
-  #define UM_DEBUG_PRINTF(...)
+#if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
+  #include "LoRaTransport.h"
+  #include "WTWRouter.h"
+  #include "LoRaTask.h"
 #endif
 
-// --- PACKET TYPES ---
-#define MESH_TYPE_PING          0x12
-#define MESH_TYPE_PONG          0x13
-#define MESH_TYPE_ACK           0x14
-#define MESH_TYPE_DATA          0x15
-#define MESH_TYPE_KEY_REQ       0x16  // Node asks for key, Coordinator replies with key
-#define MESH_TYPE_SECURE_DATA   0x17  // Coordinator decrypts and forwards
-#define MESH_TYPE_PARANOID_DATA 0x18  // Coordinator acts as a dumb pipe (End-to-End Encrypted)
-
-// --- ROLES ---
-enum MeshRole {
-  MESH_NODE = 0,
-  MESH_COORDINATOR = 1
+// Live telemetry/forwarding counters for status displays, Web-UI & diagnostics
+struct UMMeshStats {
+  uint32_t rxPackets;
+  uint32_t txPackets;
+  uint32_t forwardedMesh;
+  uint32_t emergency112;
+  uint32_t loraTxPackets;
+  uint32_t loraRxPackets;
+  int16_t  lastLoRaRssi;
+  char     lastLoRaCallsign[16];
+  char     lastEvent[32];
+  char     lastPublicMsg[128];
+  char     lastPublicFrom[28];
 };
 
-// --- UNIVERSAL MESH PACKET ---
-struct __attribute__((packed)) MeshPacket {
-  uint8_t  type;        
-  uint8_t  ttl;         
-  uint32_t msgId;       
-  uint8_t  destMac[6];  
-  uint8_t  srcMac[6];   
-  uint8_t  appId;       
-  uint8_t  payloadLen;  
-  uint8_t  payload[200]; 
-};
-
-// Callback signature for the main sketch
+// Callback signatures
 typedef void (*MeshReceiveCallback)(MeshPacket* packet, uint8_t* senderMac);
+typedef void (*MeshReceiveV2Callback)(const MeshPacketV2* packet, const uint8_t* decryptedPayload, size_t decryptedLen, bool isEmergency112, const uint8_t* senderMac);
 
 class UniversalMesh {
   public:
     UniversalMesh();
-    
-    // Initialize the mesh on a specific Wi-Fi channel with a specific role
+
+    // Initialize ESP-NOW mesh on a specific Wi-Fi channel with a role
     bool begin(uint8_t channel, MeshRole role = MESH_NODE);
-    
-    // Set a 16-character AES key for secure communications
+
+    // --- V1 Legacy Security & Send API (kept for backward compatibility) ---
     void setNetworkKey(const char* key);
-    
-    // Core send function
     bool send(uint8_t destMac[6], uint8_t type, uint8_t appId, const uint8_t* payload, uint8_t len, uint8_t ttl = 4, bool encrypt = false);
     bool send(uint8_t destMac[6], uint8_t type, uint8_t appId, String payload, uint8_t ttl = 4, bool encrypt = false);
-    
-    // The Lazy Sender: Shoots data directly to the known Coordinator
     bool sendToCoordinator(uint8_t appId, uint8_t* payload, uint8_t len);
     bool sendToCoordinator(uint8_t appId, String payload);
     bool sendSecureToCoordinator(uint8_t appId, String payload);
 
-    // Channel Sweeper: Hunts for the Coordinator across all Wi-Fi channels
-   uint8_t findCoordinatorChannel(const char* nodeName = nullptr);
+    // --- V2 5-Channel lowsecc, Public Channel 1, Emergency 112 & Telephone Prefix API ---
+    void configureChannel(const char* channelName, const char* salt,
+                          uint8_t maxLoRaHops = UM_DEFAULT_MAX_LORA_HOPS);
+    void configureFromConfig(const UMNodeConfig& cfg);
+    void setLocation(float latitude, float longitude);
+    void setNodeName(const char* name);
+
+    /**
+     * @brief Telephone-style send API:
+     *        - targetWijkMac == nullptr or 00:00:00:00:00:00 (or == homeWijkMac):
+     *          LOCAL Wijk call (ESP-NOW only, does NOT cross LoRa).
+     *        - targetWijkMac == <Remote Coordinator MAC>:
+     *          Prefix-dialed Wijk-to-Wijk call (routed over LoRa to that Wijk).
+     *        - targetWijkMac == FF:FF:FF:FF:FF:FF (or channelId == "112"):
+     *          All-Wijk broadcast (112 is ALWAYS priority emergency to all Wijks).
+     *        - targetClientMac == nullptr / 00..00 / FF..FF:
+     *          Addressed to Coordinator / all clients in target Wijk.
+     *        - targetClientMac == <Client MAC>:
+     *          Addressed to a specific sensor/client inside target Wijk.
+     */
+    bool sendV2Dial(const char* channelId,
+                    const uint8_t targetWijkMac[6],
+                    const uint8_t targetClientMac[6],
+                    uint8_t payloadType, uint8_t appId,
+                    const uint8_t* payload, size_t len,
+                    bool unencryptedHam = false, uint8_t ttl = 4);
+
+    bool sendV2OnChannel(const char* channelId, const uint8_t destMac[6],
+                         uint8_t payloadType, uint8_t appId,
+                         const uint8_t* payload, size_t len,
+                         bool wtwRoutable = false, bool unencryptedHam = false, uint8_t ttl = 4);
+
+    bool sendV2(const uint8_t destMac[6], uint8_t payloadType, uint8_t appId,
+                const uint8_t* payload, size_t len,
+                bool emergency112 = false, bool wtwRoutable = false,
+                bool unencryptedHam = false, uint8_t ttl = 4);
+
+    bool sendEmergency112(uint8_t payloadType, const uint8_t* payload, size_t len, uint8_t appId = 0x10);
+    bool sendEmergency112(const char* text, uint8_t payloadType = UM_PAYLOAD_EMERGENCY_TEXT);
+
+    /**
+     * @brief Send v2 packet to local Coordinator using 3x ESP-NOW MAC-ACK retry.
+     *        If all 3 attempts fail (UNREACHABLE_LOCAL) and LoRaEx is active,
+     *        escalates the packet to the WTW LoRa gateway queue.
+     */
+    bool sendV2ToCoordinator(uint8_t appId, const uint8_t* payload, size_t len,
+                             bool wtwRoutable = false, bool emergency112 = false,
+                             uint8_t payloadType = UM_PAYLOAD_SENSOR_JSON);
+
+    bool decryptV2(const MeshPacketV2* pkt, uint8_t* outPlaintext, size_t* outLen,
+                   bool* outIs112 = nullptr, int* outChannelSlot = nullptr) const;
+
+    int findChannelSlotByHash(uint16_t channelHash) const;
+    int findChannelSlotByName(const char* channelId) const;
+    const UMCryptoChannel& channelAt(int slot) const;
+
+    const UMCryptoChannel& public1Channel() const { return _channels[0]; }
+    const UMCryptoChannel& emergency112Channel() const { return _channels[1]; }
+    const UMCryptoChannel& activeChannel() const { return _activeChannel; }
+
+    // --- Client Registration & Periodic Wijk Discovery (every 5 minutes, with lat/lon) ---
+    bool registerWithLocalWijk();
+    bool triggerWijkDiscovery();
+    const WijkDirectory& wijkDirectory() const { return _wijkDir; }
+    const ClientDirectory& clientDirectory() const { return _clientDir; }
+    float latitude() const { return _latitude; }
+    float longitude() const { return _longitude; }
+
+#if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
+    bool enableLoRaEx(const UMNodeConfig& cfg);
+    WTWRouter& wtwRouter() { return _wtwRouter; }
+    bool isLoRaExActive() const { return _loraActive; }
+#endif
+
+    // Channel Sweeper: Hunts for the Coordinator across Wi-Fi channels 1..13
+    uint8_t findCoordinatorChannel(const char* nodeName = nullptr);
+
+#if defined(ESP32)
+    /**
+     * @brief Connect Wi-Fi STA preferring an AP matching preferredChannel (1..13)
+     *        so all ESP-NOW nodes/coordinators on a multi-AP SSID share the same RF channel.
+     */
+    static bool connectWiFiOnChannel(const char* ssid, const char* pass,
+                                     uint8_t preferredChannel, uint32_t timeoutMs = 15000);
+#endif
 
     // RTC Memory Helpers
     void setCoordinatorMac(uint8_t* mac);
     void getCoordinatorMac(uint8_t* mac);
     bool isCoordinatorFound();
-    
-    // Register a function to handle incoming messages meant for this node
-    void onReceive(MeshReceiveCallback callback);
 
-    // Give the library a chance to process background tasks
-    void update(); 
+    // Register callbacks
+    void onReceive(MeshReceiveCallback callback);
+    void onReceiveV2(MeshReceiveV2Callback callback);
+
+    // Process TX priority queue, LoRaEx injections, client registration & Wijk discovery
+    void update();
+
+    EspNowTransport& transport() { return _espNow; }
+    const UMMeshStats& stats() const { return _stats; }
+    const uint8_t* localMac() const { return _myMac; }
+    const uint8_t* homeWijkMac() const { return _homeWijkMac; }
+    const char* nodeName() const { return _nodeName; }
+    const char* homeWijkName() const { return _homeWijkName; }
+    bool isRegisteredWithWijk() const { return _registeredWithWijk; }
+    MeshRole role() const { return _role; }
+    uint8_t wifiChannel() const { return _espNow.getChannel(); }
 
   private:
-    uint8_t _myMac[6];
-    uint8_t _broadcastMac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-    MeshReceiveCallback _userCallback;
+    EspNowTransport       _espNow;
+    SeenMessageCache      _seenCache;
+    PriorityPacketQueue   _txQueue;
+    UMCryptoChannel       _channels[UM_MAX_CHANNELS]; // 0="1", 1="112", 2..4=custom
+    UMCryptoChannel       _activeChannel;
+    WijkDirectory         _wijkDir;
+    ClientDirectory       _clientDir;
+    uint8_t               _homeWijkMac[6];
+    char                  _nodeName[24];
+    char                  _homeWijkName[20];
+    bool                  _registeredWithWijk;
+    uint8_t               _maxLoRaHops;
+    uint8_t               _loraBand;
+    float                 _latitude;
+    float                 _longitude;
+    UMMeshStats           _stats;
 
-    // State Management for Auto-Discovery
-    MeshRole _role;
-    static uint8_t _coordinatorMac[6];
-    volatile bool _pongReceived;
-    bool _coordinatorFound;
-    unsigned long _lastDiscoveryPing;
-    uint8_t _meshKey[16];
-    bool _meshKeySet = false;
+    uint8_t               _myMac[6];
+    uint8_t               _broadcastMac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    MeshReceiveCallback   _userCallback;
+    MeshReceiveV2Callback _userV2Callback;
 
-    static void espNowOnReceive(const esp_now_recv_info_t* info, const uint8_t* data, int len);
+    MeshRole              _role;
+    static uint8_t        _coordinatorMac[6];
+    volatile bool         _pongReceived;
+    bool                  _coordinatorFound;
+    unsigned long         _lastDiscoveryPing;
+    unsigned long         _beginMs;
+    unsigned long         _lastWijkDiscoveryMs;
+    unsigned long         _lastClientRegMs;
+    bool                  _initialWijkDiscoveryDone;
+    uint8_t               _meshKey[16];
+    bool                  _meshKeySet;
 
-    // Type-Aware Deduplication Engine
-    struct SeenMessage { uint32_t msgId; uint8_t type; };
-    static const int SEEN_SIZE = 30;
-    SeenMessage _seen[SEEN_SIZE];
-    uint8_t _sIdx = 0;
-    bool isSeen(uint32_t id, uint8_t type);
-    void markSeen(uint32_t id, uint8_t type);
+#if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
+    LoRaTransport         _loraTransport;
+    WTWRouter             _wtwRouter;
+    LoRaTaskRunner        _loraTask;
+    bool                  _loraActive;
+#endif
 
-    // Hardware Callback Wrappers (Static due to ESP-NOW requirements)
-    static UniversalMesh* _instance;
-    
-    #if defined(ESP8266)
-      static void espNowRecvWrapper(uint8_t *mac, uint8_t *data, uint8_t len);
-    #elif defined(ESP32)
-      static void espNowRecvWrapper(const esp_now_recv_info_t *info, const uint8_t *data, int len);
-    #endif
-    
-    void handleReceive(uint8_t *mac, uint8_t *data, uint8_t len);
+    static void transportRecvWrapper(const uint8_t* data, size_t len, const uint8_t* senderMac, int16_t rssi, void* ctx);
+    void handleTransportReceive(const uint8_t* mac, const uint8_t* data, size_t len);
+    void handleLegacyV1Receive(const uint8_t* mac, const uint8_t* data, size_t len);
+    void handleV2Receive(const uint8_t* mac, const uint8_t* data, size_t len);
+    void handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uint8_t* payload, size_t len);
+    void handleClientRegReq(const MeshPacketV2* pkt, const uint8_t* payload, size_t len);
+    void handleClientRegAck(const MeshPacketV2* pkt, const uint8_t* payload, size_t len);
+    void shareKnownWijksWithLocalClient(const uint8_t clientMac[6]);
+    void recordPublicChannelMessage(const char* fromLabel, const uint8_t* payload, size_t len);
+    bool sendWijkBeacon(uint8_t payloadType);
+    uint32_t nextMessageId();
 };
 
+#endif // ARDUINO
 #endif

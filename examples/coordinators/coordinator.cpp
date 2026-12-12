@@ -2,7 +2,11 @@
 #include <WiFi.h>
 #include <Adafruit_NeoPixel.h>
 #include "UniversalMeshCoordinator.h"
-#include "secrets.h"
+#if __has_include("secrets.h")
+  #include "secrets.h"
+#else
+  #include "secrets.example.h"
+#endif
 
 // ESP32-C6 DevKitC-1 default RGB LED pin
 #define PIN 8 

@@ -1,0 +1,778 @@
+#include "UMWebConfig.h"
+
+#if defined(ESP32) && defined(UM_FEATURE_WEBCONFIG)
+
+#include "UMCrypto.h"
+#include <esp_wifi.h>
+#include <stdlib.h>
+
+UMWebConfig::UMWebConfig()
+  : _config(nullptr),
+    _server(80),
+    _active(false),
+    _staMode(false),
+    _startedMs(0),
+    _timeoutMs(0),
+    _statusProvider(nullptr),
+    _chatSendHandler(nullptr),
+    _discoverHandler(nullptr),
+    _wijkDir(nullptr),
+    _clientDir(nullptr),
+    _chatWriteIdx(0),
+    _chatCount(0),
+    _nextChatId(1) {
+  _apSsid[0] = '\0';
+  umMacSetZero(_localMac);
+  memset(_chatLog, 0, sizeof(_chatLog));
+}
+
+void UMWebConfig::addChatMessage(const char* channelId, const char* sender,
+                                 const uint8_t originWijkMac[6], const uint8_t targetWijkMac[6],
+                                 const uint8_t targetClientMac[6],
+                                 const char* text, bool outgoing, bool emergency112) {
+  UMChatMessage& m = _chatLog[_chatWriteIdx];
+  memset(&m, 0, sizeof(m));
+  m.id           = _nextChatId++;
+  m.uptimeSec    = millis() / 1000UL;
+  m.outgoing     = outgoing;
+  m.emergency112 = emergency112;
+
+  if (originWijkMac && !umMacIsZero(originWijkMac)) {
+    umMacToString(originWijkMac, m.originWijk);
+  }
+  if (targetWijkMac && !umMacIsZero(targetWijkMac)) {
+    umMacToString(targetWijkMac, m.targetWijk);
+  }
+  if (targetClientMac && !umMacIsZero(targetClientMac) && !umMacIsBroadcast(targetClientMac)) {
+    umMacToString(targetClientMac, m.targetClient);
+  }
+
+  if (channelId && channelId[0]) {
+    strncpy(m.channelId, channelId, sizeof(m.channelId) - 1);
+  } else {
+    strncpy(m.channelId, emergency112 ? UM_CHANNEL_112_NAME : UM_CHANNEL_1_NAME, sizeof(m.channelId) - 1);
+  }
+  if (sender && sender[0]) {
+    strncpy(m.sender, sender, sizeof(m.sender) - 1);
+  } else {
+    strncpy(m.sender, outgoing ? "LOCAL" : "MESH", sizeof(m.sender) - 1);
+  }
+  if (text) {
+    strncpy(m.text, text, sizeof(m.text) - 1);
+  }
+  _chatWriteIdx = (_chatWriteIdx + 1) % CHAT_CAPACITY;
+  if (_chatCount < CHAT_CAPACITY) {
+    _chatCount++;
+  }
+}
+
+uint16_t UMWebConfig::remainingTimeoutSec() const {
+  if (!_active || _timeoutMs == 0) return 0;
+  uint32_t elapsed = millis() - _startedMs;
+  if (elapsed >= _timeoutMs) return 0;
+  return (uint16_t)((_timeoutMs - elapsed + 999) / 1000);
+}
+
+bool UMWebConfig::checkBootButtonTrigger(int btnPin, uint32_t holdMs) {
+  pinMode(btnPin, INPUT_PULLUP);
+  delay(10);
+  if (digitalRead(btnPin) != LOW) {
+    return false;
+  }
+  UM_DEBUG_PRINTF("[WEBCONFIG] BOOT pin %d held, waiting %lu ms...\n",
+                  btnPin, (unsigned long)holdMs);
+  uint32_t start = millis();
+  while (millis() - start < holdMs) {
+    if (digitalRead(btnPin) != LOW) {
+      return false;
+    }
+    delay(25);
+  }
+  return true;
+}
+
+bool UMWebConfig::startIfNeeded(UMConfig& config, int btnPin, uint32_t holdMs) {
+  if (checkBootButtonTrigger(btnPin, holdMs)) {
+    return begin(config, 0);
+  }
+  if (!config.hasStoredConfig()) {
+    UM_DEBUG_PRINTLN("[WEBCONFIG] NVS empty -> starting 60s auto-provisioning AP.");
+    return begin(config, UM_WEBCONFIG_AUTO_TIMEOUT_MS);
+  }
+  return false;
+}
+
+bool UMWebConfig::requireAuth() {
+  const char* user = (_config && _config->data().webUser[0]) ? _config->data().webUser : UM_DEFAULT_WEB_USER;
+  const char* pass = (_config && _config->data().webPass[0]) ? _config->data().webPass : UM_DEFAULT_WEB_PASS;
+  if (!_server.authenticate(user, pass)) {
+    _server.requestAuthentication(BASIC_AUTH, "UniversalMesh Config", "Authentication required");
+    return false;
+  }
+  return true;
+}
+
+void UMWebConfig::registerRoutes() {
+  _server.on("/", HTTP_GET, [this]() {
+    if (!_staMode) {
+      handleConfigPage();
+    } else {
+      handleStatusPage();
+    }
+  });
+  _server.on("/config", HTTP_GET, [this]() { handleConfigPage(); });
+  _server.on("/status", HTTP_GET, [this]() { handleStatusJson(); });
+  _server.on("/chat", HTTP_GET, [this]() { handleChatGet(); });
+  _server.on("/chat", HTTP_POST, [this]() { handleChatPost(); });
+  _server.on("/discover", HTTP_POST, [this]() { handleDiscoverPost(); });
+  _server.on("/save", HTTP_POST, [this]() { handleSave(); });
+  _server.on("/reset", HTTP_POST, [this]() { handleReset(); });
+  _server.on("/reboot", HTTP_POST, [this]() { handleReboot(); });
+  _server.onNotFound([this]() {
+    if (!_staMode) {
+      handleConfigPage();
+    } else {
+      handleStatusPage();
+    }
+  });
+}
+
+bool UMWebConfig::begin(UMConfig& config, uint32_t timeoutMs) {
+  _config = &config;
+  _timeoutMs = timeoutMs;
+  _startedMs = millis();
+  _staMode = false;
+
+  uint8_t mac[6] = {0};
+  WiFi.mode(WIFI_AP);
+  esp_wifi_get_mac(WIFI_IF_AP, mac);
+  if (umMacIsZero(mac)) {
+    esp_wifi_get_mac(WIFI_IF_STA, mac);
+  }
+  if (umMacIsZero(_localMac)) {
+    umMacCopy(_localMac, mac);
+  }
+
+  snprintf(_apSsid, sizeof(_apSsid), "UniversalMesh-%02X%02X", mac[4], mac[5]);
+
+  IPAddress apIp(192, 168, 4, 1);
+  IPAddress netMask(255, 255, 255, 0);
+  WiFi.softAPConfig(apIp, apIp, netMask);
+  if (!WiFi.softAP(_apSsid)) {
+    UM_DEBUG_PRINTLN("[WEBCONFIG] Failed to start SoftAP!");
+    return false;
+  }
+
+  _dns.start(53, "*", apIp);
+  registerRoutes();
+  _server.begin();
+
+  _active = true;
+  UM_DEBUG_PRINTF("[WEBCONFIG] Captive portal active: SSID=%s URL=http://192.168.4.1\n", _apSsid);
+  return true;
+}
+
+bool UMWebConfig::beginStation(UMConfig& config) {
+  if (WiFi.status() != WL_CONNECTED) return false;
+  if (_active && !_staMode) {
+    stop();
+  }
+  _config = &config;
+  _timeoutMs = 0;
+  _startedMs = millis();
+  _staMode = true;
+
+  if (umMacIsZero(_localMac)) {
+    esp_wifi_get_mac(WIFI_IF_STA, _localMac);
+  }
+
+  registerRoutes();
+  _server.begin();
+  _active = true;
+
+  UM_DEBUG_PRINTF("[WEBCONFIG] LAN Web-UI active: http://%s/ (Config tab: /config, Basic Auth)\n",
+                  WiFi.localIP().toString().c_str());
+  return true;
+}
+
+void UMWebConfig::stop() {
+  if (!_active) return;
+  _server.stop();
+  if (!_staMode) {
+    _dns.stop();
+    WiFi.softAPdisconnect(true);
+    WiFi.mode(WIFI_STA);
+    UM_DEBUG_PRINTLN("[WEBCONFIG] Portal stopped; AP disabled.");
+  } else {
+    UM_DEBUG_PRINTLN("[WEBCONFIG] LAN Web-UI stopped.");
+  }
+  _active = false;
+  _staMode = false;
+}
+
+void UMWebConfig::update() {
+  if (!_active) return;
+  if (!_staMode) {
+    _dns.processNextRequest();
+  }
+  _server.handleClient();
+
+  if (!_staMode && _timeoutMs > 0 && (millis() - _startedMs >= _timeoutMs)) {
+    UM_DEBUG_PRINTLN("[WEBCONFIG] Auto-timeout reached.");
+    stop();
+  }
+}
+
+String UMWebConfig::htmlEscape(const char* in) {
+  if (!in) return "";
+  String out;
+  while (*in) {
+    char c = *in++;
+    if (c == '&') out += "&amp;";
+    else if (c == '<') out += "&lt;";
+    else if (c == '>') out += "&gt;";
+    else if (c == '"') out += "&quot;";
+    else if (c == '\'') out += "&#39;";
+    else out += c;
+  }
+  return out;
+}
+
+String UMWebConfig::jsonEscape(const char* in) {
+  if (!in) return "";
+  String out;
+  while (*in) {
+    char c = *in++;
+    if (c == '\\') out += "\\\\";
+    else if (c == '"') out += "\\\"";
+    else if (c == '\n') out += "\\n";
+    else if (c == '\r') out += "\\r";
+    else if (c == '\t') out += "\\t";
+    else if ((uint8_t)c >= 0x20) out += c;
+  }
+  return out;
+}
+
+String UMWebConfig::buildHtmlHead(const char* title, bool configTabActive) {
+  const UMNodeConfig& cfg = _config->data();
+  const char* roleLabel = (cfg.role == 2) ? "WTW Gateway" : ((cfg.role == 1) ? "Coordinator" : "Client/Node");
+  const char* bandLabel = (cfg.loraBand == 1) ? "433 MHz HAM" : ((cfg.loraBand == 2) ? "868 MHz ISM" : "ESP-NOW");
+  char macStr[18];
+  umMacToString(_localMac, macStr);
+
+  String html;
+  html.reserve(2600);
+  html += F("<!doctype html><html><head><meta charset='utf-8'>"
+            "<meta name='viewport' content='width=device-width,initial-scale=1'><title>");
+  html += htmlEscape(title);
+  html += F("</title><style>"
+            "body{font-family:system-ui,sans-serif;max-width:680px;margin:16px auto;padding:0 14px;background:#0d1117;color:#e6edf3}"
+            "h1{font-size:1.3rem;margin:0 0 4px}h2{font-size:1rem;margin:0 0 8px}"
+            ".meta{font-size:.82rem;color:#8b949e;margin-bottom:12px}"
+            ".tabs{display:flex;gap:8px;margin-bottom:14px;border-bottom:1px solid #30363d;padding-bottom:8px}"
+            ".tab{padding:7px 14px;border-radius:6px;text-decoration:none;color:#c9d1d9;background:#161b22;border:1px solid #30363d;font-size:.9rem;font-weight:600}"
+            ".tab.act{background:#1f6feb;color:#fff;border-color:#1f6feb}"
+            ".card{padding:12px;background:#161b22;border:1px solid #30363d;border-radius:6px;margin-bottom:12px;font-size:.88rem}"
+            ".pub{background:#132a1d;border-color:#2ea043}"
+            "label{display:block;margin-top:8px;font-size:.85rem;color:#c9d1d9}"
+            "input[type=text],input[type=number],input[type=password],select{width:100%;padding:7px;margin-top:3px;box-sizing:border-box;background:#0d1117;color:#fff;border:1px solid #30363d;border-radius:4px}"
+            ".chk{margin-top:8px;display:flex;align-items:center;gap:6px;font-size:.85rem}"
+            "button{margin-top:8px;padding:8px 12px;border:0;border-radius:4px;cursor:pointer;font-weight:600}"
+            ".btn-p{background:#2ea043;color:#fff;width:100%}.btn-b{background:#1f6feb;color:#fff}"
+            ".btn-s{background:#30363d;color:#fff}.btn-d{background:#b62324;color:#fff}"
+            ".row{display:flex;gap:8px;align-items:center}.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}"
+            ".msg{padding:10px;background:#1f3a29;border:1px solid #2ea043;border-radius:4px;margin-bottom:12px}"
+            ".mono{font-family:monospace}"
+            "table{width:100%;border-collapse:collapse;font-size:.8rem}th,td{padding:5px 6px;border-bottom:1px solid #21262d;text-align:left}"
+            "th{color:#8b949e}"
+            ".chatlog{height:210px;overflow-y:auto;background:#0d1117;border:1px solid #30363d;border-radius:4px;padding:8px;font-family:monospace;font-size:.82rem;margin-bottom:8px}"
+            ".cm{margin:4px 0;padding:5px 7px;border-radius:4px;background:#161b22}.cm.tx{border-left:3px solid #2ea043}.cm.rx{border-left:3px solid #58a6ff}.cm.em{border-left:3px solid #f85149;background:#2c1416}"
+            ".cm small{color:#8b949e;display:block}"
+            "</style></head><body>");
+
+  html += F("<h1>UniversalMesh-LoRaEx</h1>");
+  html += "<div class='meta'>v" UM_VERSION " | " + String(roleLabel) +
+          " | <b>" + htmlEscape(cfg.nodeName) + "</b>" +
+          " | <span class='mono'>" + String(macStr) + "</span>" +
+          " | (" + String(cfg.latitude, 5) + ", " + String(cfg.longitude, 5) + ")" +
+          " | " + String(bandLabel) + "</div>";
+
+  html += F("<div class='tabs'>");
+  html += "<a class='tab" + String(configTabActive ? "" : " act") + "' href='/'>Status &amp; Chat</a>";
+  html += "<a class='tab" + String(configTabActive ? " act" : "") + "' href='/config'>Config (Auth)</a>";
+  html += F("</div>");
+  return html;
+}
+
+String UMWebConfig::buildStatusHtml() {
+  const UMNodeConfig& cfg = _config->data();
+  String html = buildHtmlHead("UniversalMesh v2 - Status", false);
+
+  // 1. Live Status Card
+  html += F("<div class='card'><h2>Node Status</h2><div id='statbox'>Loading...</div></div>");
+
+  // 2. Public Channel 1 Last Message Card
+  html += F("<div class='card pub'><h2>Channel 1 (Public) — Last Message</h2>"
+            "<div id='pubbox' class='mono'>No public message yet.</div></div>");
+
+  // 3. Active Registered Clients (shown on Coordinators/Gateways)
+  if (cfg.role != 0) {
+    html += F("<div class='card'><h2>Active Registered Clients (Last 25)</h2>"
+              "<div id='clientbox'><small style='color:#8b949e'>No clients registered yet.</small></div></div>");
+  }
+
+  // 4. Discovered Wijks Card
+  html += F("<div class='card'><div class='row' style='justify-content:space-between;margin-bottom:6px'>"
+            "<h2 style='margin:0'>Known Wijk Prefixes (5m Discovery)</h2>"
+            "<button type='button' class='btn-s' style='margin:0;padding:5px 10px;font-size:.8rem' onclick='discoverNow()'>Discover / Refresh</button>"
+            "</div><div id='wijkbox'>No neighbor Wijks discovered yet.</div></div>");
+
+  // 5. Telephone-Style Mesh Test Chat Card
+  if (_chatSendHandler) {
+    html += F("<div class='card'><h2>Mesh Test Chat (Telephone Prefix Dialer)</h2>"
+              "<div class='chatlog' id='chatlog'>Loading messages...</div>"
+              "<form id='chatform' method='POST' action='/chat'>"
+              "<div class='grid2' style='margin-bottom:6px'>"
+              "<label style='margin:0'>Channel<select id='chSel' name='channel'>");
+    for (int i = 0; i < UM_MAX_CHANNELS; i++) {
+      if (cfg.channels[i].enabled && cfg.channels[i].channelId[0]) {
+        html += "<option value='" + htmlEscape(cfg.channels[i].channelId) + "'>Ch " + htmlEscape(cfg.channels[i].channelId);
+        if (i == 0) html += " (Public)";
+        else if (i == 1) html += " (Emergency 112)";
+        html += "</option>";
+      }
+    }
+    html += F("</select></label>"
+              "<label style='margin:0'>Wijk Prefix (Dial)<select id='twSel' name='targetWijk'>"
+              "<option value='00:00:00:00:00:00'>Local Wijk Only (no prefix)</option>"
+              "<option value='FF:FF:FF:FF:FF:FF'>All Wijks (Broadcast)</option>"
+              "</select></label></div>"
+              "<div class='row' style='margin-bottom:6px'>"
+              "<input type='text' id='tc' name='targetClient' list='clientList' maxlength='17' placeholder='Optional Target Client MAC (blank = Wijk / All)' style='flex:1'>"
+              "<datalist id='clientList'></datalist>"
+              "</div>"
+              "<div class='row'>"
+              "<input type='text' id='cm' name='msg' maxlength='120' placeholder='Message...' required>"
+              "<button class='btn-b' style='margin-top:3px;white-space:nowrap' type='submit'>Send</button>"
+              "<button type='button' class='btn-s' style='margin-top:3px;white-space:nowrap' onclick='sendPing()'>Ping</button>"
+              "</div></form></div>");
+  }
+
+  // Live auto-refresh script (zero CDN)
+  html += F("<script>"
+            "function esc(s){return String(s).replace(/[&<>\"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));}"
+            "function syncWijkDropdown(wijks){"
+            "const sel=document.getElementById('twSel');if(!sel)return;"
+            "const cur=sel.value;"
+            "const opts=[{v:'00:00:00:00:00:00',t:'Local Wijk Only (no prefix)'}];"
+            "(wijks||[]).forEach(w=>opts.push({v:w.wijkMac,t:w.wijkMac+(w.name?(' ('+w.name+')'):'')}));"
+            "opts.push({v:'FF:FF:FF:FF:FF:FF',t:'All Wijks (Broadcast)'});"
+            "const sig=opts.map(o=>o.v+'|'+o.t).join(';');"
+            "if(sel.dataset.sig===sig)return;sel.dataset.sig=sig;"
+            "sel.innerHTML=opts.map(o=>'<option value=\"'+esc(o.v)+'\">'+esc(o.t)+'</option>').join('');"
+            "if(opts.some(o=>o.v===cur))sel.value=cur;}"
+            "async function loadStatus(){"
+            "try{const r=await fetch('/status');const d=await r.json();"
+            "const idLine=(d.role===0)"
+            "?('<b>Client MAC:</b> <span class=\"mono\">'+esc(d.myMac)+'</span> | <b>Home Wijk:</b> '+(d.registered?('<span class=\"mono\">'+esc(d.homeWijkMac)+'</span> ('+esc(d.homeWijkName||'')+')'):'<span style=\"color:#f0883e\">Registering...</span>'))"
+            ":('<b>Wijk ID (MAC):</b> <span class=\"mono\">'+esc(d.myMac)+'</span> | <b>Clients:</b> '+d.activeClientCount+'/25');"
+            "document.getElementById('statbox').innerHTML=idLine+'<br>'"
+            "+'<b>WiFi:</b> '+(d.wifiConnected?esc(d.ip):'OFF')+' (Ch '+d.wifiChannel+') | <b>MQTT:</b> '+(d.mqttConnected?'OK':'OFF')+' | <b>WTW:</b> '+(d.strictLoRaWtw?'Strict LoRa':'Hybrid')+'<br>'"
+            "+'<b>Mesh:</b> TX '+d.tx+' | RX '+d.rx+' | Fwd Mesh '+d.fwdMesh+' | Fwd MQTT '+d.fwdMqtt+' | 112: '+d.emergency112+'<br>'"
+            "+'<b>LoRa:</b> TX '+d.loraTx+' | RX '+d.loraRx+' | Fwd '+d.fwdLoRa+' | RSSI '+d.lastLoRaRssi+' dBm'+(d.lastLoRaCallsign?(' ('+esc(d.lastLoRaCallsign)+')'):'')+'<br>'"
+            "+'<b>Last Event:</b> '+esc(d.lastEvent)+' &nbsp;<a href=\"/status\" style=\"color:#58a6ff\">[JSON]</a>';"
+            "const pub=d.lastPublicMsg?('<b>['+esc(d.lastPublicFrom||'?')+']</b> '+esc(d.lastPublicMsg)):'No Channel 1 message yet.';"
+            "document.getElementById('pubbox').innerHTML=pub;"
+            "const cb=document.getElementById('clientbox');"
+            "if(cb){if(!d.activeClients||!d.activeClients.length){cb.innerHTML='<small style=\"color:#8b949e\">No clients registered yet.</small>';}"
+            "else{cb.innerHTML='<table><tr><th>Client MAC</th><th>Name</th><th>Msgs</th><th>Age</th></tr>'+d.activeClients.map(c=>"
+            "'<tr><td class=\"mono\"><b>'+esc(c.mac)+'</b></td><td>'+esc(c.name||'-')+'</td><td>'+c.msgs+'</td><td>'+c.ageSec+'s</td></tr>').join('')+'</table>';}}"
+            "const dl=document.getElementById('clientList');"
+            "if(dl&&d.activeClients){dl.innerHTML=d.activeClients.map(c=>'<option value=\"'+esc(c.mac)+'\">'+esc(c.name||c.mac)+'</option>').join('');}"
+            "const wb=document.getElementById('wijkbox');"
+            "if(!d.knownWijks||!d.knownWijks.length){wb.innerHTML='<small style=\"color:#8b949e\">No neighbor Wijks responded yet.</small>';}"
+            "else{wb.innerHTML='<table><tr><th>Wijk Prefix (MAC)</th><th>Name</th><th>Lat, Lon</th><th>Clients</th><th>Hops</th><th>Age</th></tr>'+d.knownWijks.map(w=>"
+            "'<tr><td class=\"mono\"><b>'+esc(w.wijkMac)+'</b></td><td>'+esc(w.name||'-')+'</td><td>'+w.lat.toFixed(4)+', '+w.lon.toFixed(4)+'</td><td>'+w.clients+'</td><td>'+w.hops+'</td><td>'+w.ageSec+'s</td></tr>').join('')+'</table>';}"
+            "syncWijkDropdown(d.knownWijks);"
+            "}catch(e){}}"
+            "async function discoverNow(){await fetch('/discover',{method:'POST'});setTimeout(loadStatus,1200);}");
+
+  if (_chatSendHandler) {
+    html += F("document.getElementById('chSel').addEventListener('change',e=>{"
+              "const tw=document.getElementById('twSel');"
+              "if(e.target.value==='112'){tw.value='FF:FF:FF:FF:FF:FF';tw.disabled=true;}"
+              "else{tw.disabled=false;}});"
+              "async function loadChat(){"
+              "try{const r=await fetch('/chat');const d=await r.json();const box=document.getElementById('chatlog');"
+              "if(!d.messages.length){box.innerHTML='<small style=\"color:#8b949e\">No messages yet.</small>';return;}"
+              "box.innerHTML=d.messages.map(m=>{"
+              "const cls=m.em?'cm em':(m.tx?'cm tx':'cm rx');"
+              "const dir=m.tx?'TX':'RX';"
+              "const dst=m.em?' -> ALL WIJKS':(m.toWijk?(' -> '+esc(m.toWijk)+(m.toClient?('/'+esc(m.toClient)):'')):(' -> LOCAL'+(m.toClient?('/'+esc(m.toClient)):'')));"
+              "return '<div class=\"'+cls+'\"><small>['+dir+' Ch '+esc(m.ch)+'] '+esc(m.sender)+(m.fromWijk?(' @'+esc(m.fromWijk)):'')+dst+' ('+m.t+'s)</small>'+esc(m.text)+'</div>';"
+              "}).join('');box.scrollTop=box.scrollHeight;}catch(e){}}"
+              "async function postChat(msg){"
+              "const fd=new URLSearchParams();"
+              "const ch=document.getElementById('chSel').value;"
+              "fd.set('channel',ch);fd.set('msg',msg);"
+              "fd.set('targetWijk',ch==='112'?'FF:FF:FF:FF:FF:FF':document.getElementById('twSel').value);"
+              "const tc=document.getElementById('tc').value.trim();if(tc)fd.set('targetClient',tc);"
+              "if(ch==='112')fd.set('emergency','1');"
+              "await fetch('/chat',{method:'POST',body:fd});await loadChat();await loadStatus();}"
+              "document.getElementById('chatform').addEventListener('submit',async e=>{"
+              "e.preventDefault();const inp=document.getElementById('cm');if(!inp.value.trim())return;"
+              "const t=inp.value.trim();inp.value='';await postChat(t);});"
+              "function sendPing(){const tw=document.getElementById('twSel');const lbl=tw.options[tw.selectedIndex]?.text||'Local';postChat('PING -> '+lbl);}"
+              "loadChat();setInterval(loadChat,2000);");
+  }
+
+  html += F("loadStatus();setInterval(loadStatus,2500);</script></body></html>");
+  return html;
+}
+
+String UMWebConfig::buildConfigHtml(const char* statusMsg) {
+  const UMNodeConfig& cfg = _config->data();
+  String html = buildHtmlHead("UniversalMesh v2 - Config", true);
+  char macStr[18];
+  umMacToString(_localMac, macStr);
+
+  if (statusMsg && statusMsg[0]) {
+    html += "<div class='msg'>" + htmlEscape(statusMsg) + "</div>";
+  }
+
+  html += F("<form method='POST' action='/save'>");
+
+  // Node & Location Card
+  html += F("<div class='card'><h2>Identity &amp; Location</h2>");
+  html += "<label>" + String(cfg.role == 0 ? "Client ID (Hardware MAC)" : "Wijk ID (Coordinator MAC)") +
+          "<input type='text' class='mono' value='" + String(macStr) + "' readonly></label>";
+  html += "<label>Friendly Name (Wijk / Client Label)<input type='text' name='nodeName' maxlength='23' value='" + htmlEscape(cfg.nodeName) + "' required></label>";
+  html += F("<div class='grid2'>");
+  html += "<label>Latitude<input type='text' name='lat' value='" + String(cfg.latitude, 6) + "'></label>";
+  html += "<label>Longitude<input type='text' name='lon' value='" + String(cfg.longitude, 6) + "'></label>";
+  html += F("</div><div class='grid2'>");
+  html += "<label>HAM Callsign (433 MHz)<input type='text' name='callsign' maxlength='15' value='" + htmlEscape(cfg.callsign) + "'></label>";
+  html += "<label>Wi-Fi / ESP-NOW Ch (1-13)<input type='number' name='wifiCh' min='1' max='13' value='" + String(cfg.wifiChannel) + "' required></label>";
+  html += F("</div><div class='grid2'>");
+  html += "<label>Max LoRa Hops (1-7)<input type='number' name='maxHops' min='1' max='7' value='" + String(cfg.maxLoRaHops) + "' required></label>";
+  html += "<label class='chk' style='margin-top:24px'><input type='checkbox' name='ham112' value='1'";
+  if (cfg.hamEmergency112Relay) html += " checked";
+  html += F("> 433 MHz 112 Relay</label></div></div>");
+
+  // 5-Channel Configuration Card
+  html += F("<div class='card'><h2>Channels (Up to 5: Public 1, Emergency 112, + 3 Custom)</h2>");
+  for (int i = 0; i < UM_MAX_CHANNELS; i++) {
+    const UMChannelSlot& s = cfg.channels[i];
+    bool locked = (i < 2);
+    html += "<div style='padding:8px;margin-bottom:8px;border:1px solid #30363d;border-radius:4px;background:#0d1117'>";
+    if (i == 0) {
+      html += F("<b>Slot 1 — Channel 1 (Default Public)</b>");
+    } else if (i == 1) {
+      html += F("<b style='color:#ff7b72'>Slot 2 — Channel 112 (Emergency — Always Broadcast to All Wijks)</b>");
+    } else {
+      html += "<label class='chk' style='margin:0 0 6px'><input type='checkbox' name='c" + String(i) + "_en' value='1'" +
+              String(s.enabled ? " checked" : "") + "> <b>Custom Slot " + String(i + 1) + "</b></label>";
+    }
+
+    if (!locked) {
+      html += F("<div class='grid2'>");
+      html += "<label>Channel ID<input type='text' name='c" + String(i) + "_id' maxlength='23' value='" + htmlEscape(s.channelId) + "'></label>";
+      html += "<label>Salt<input type='text' name='c" + String(i) + "_sl' maxlength='31' value='" + htmlEscape(s.salt) + "'></label>";
+      html += F("</div>");
+    }
+    html += "<label>MQTT Endpoint (topic prefix or host:port/topic)<input type='text' name='c" + String(i) + "_mq' maxlength='63' value='" + htmlEscape(s.mqttEndpoint) + "'></label>";
+    html += F("</div>");
+  }
+  html += F("</div>");
+
+  // Admin Basic Auth Card
+  html += F("<div class='card'><h2>Web Config Protection (HTTP Basic Auth)</h2><div class='grid2'>");
+  html += "<label>Username<input type='text' name='webUser' maxlength='23' value='" + htmlEscape(cfg.webUser) + "' required></label>";
+  html += F("<label>New Password (blank = keep)<input type='password' name='webPass' maxlength='23' value=''></label>");
+  html += F("</div></div>");
+
+  html += F("<button class='btn-p' type='submit'>Save Configuration to NVS</button></form>");
+
+  html += F("<div class='row' style='margin-top:8px'>"
+            "<form style='flex:1' method='POST' action='/reboot'><button class='btn-s' style='width:100%' type='submit'>Reboot</button></form>"
+            "<form style='flex:1' method='POST' action='/reset'><button class='btn-d' style='width:100%' type='submit'>Reset Defaults</button></form>"
+            "</div></body></html>");
+  return html;
+}
+
+void UMWebConfig::handleStatusPage() {
+  _server.send(200, "text/html", buildStatusHtml());
+}
+
+void UMWebConfig::handleConfigPage(const char* statusMsg) {
+  if (!requireAuth()) return;
+  _server.send(200, "text/html", buildConfigHtml(statusMsg));
+}
+
+void UMWebConfig::handleStatusJson() {
+  const UMNodeConfig& cfg = _config->data();
+  UMWebStatusSnapshot st = {};
+  if (_statusProvider) _statusProvider(&st);
+
+  char fallbackMac[18];
+  umMacToString(_localMac, fallbackMac);
+  const char* myMac = (st.myMacStr && st.myMacStr[0]) ? st.myMacStr : fallbackMac;
+  uint8_t activeClients = _clientDir ? (uint8_t)_clientDir->count() : st.activeClientCount;
+
+  String json;
+  json.reserve(2400);
+  json += "{";
+  json += "\"version\":\"" UM_VERSION "\",";
+  json += "\"role\":" + String((unsigned)cfg.role) + ",";
+  json += "\"nodeName\":\"" + jsonEscape(cfg.nodeName) + "\",";
+  json += "\"myMac\":\"" + jsonEscape(myMac) + "\",";
+  json += "\"homeWijkMac\":\"" + jsonEscape(st.homeWijkMacStr ? st.homeWijkMacStr : "") + "\",";
+  json += "\"homeWijkName\":\"" + jsonEscape(st.homeWijkName ? st.homeWijkName : "") + "\",";
+  json += "\"registered\":" + String(st.registered ? "true" : "false") + ",";
+  json += "\"activeClientCount\":" + String((unsigned)activeClients) + ",";
+  json += "\"channel\":\"" + jsonEscape(cfg.channel) + "\",";
+  json += "\"lat\":" + String(cfg.latitude, 6) + ",";
+  json += "\"lon\":" + String(cfg.longitude, 6) + ",";
+  json += "\"ham112\":" + String(cfg.hamEmergency112Relay ? "true" : "false") + ",";
+  json += "\"wifiConnected\":" + String(st.wifiConnected ? "true" : "false") + ",";
+  json += "\"ip\":\"" + (st.wifiConnected ? WiFi.localIP().toString() : String("")) + "\",";
+  json += "\"wifiChannel\":" + String(st.wifiChannel) + ",";
+  json += "\"mqttConnected\":" + String(st.mqttConnected ? "true" : "false") + ",";
+  json += "\"tx\":" + String((unsigned long)st.txCount) + ",";
+  json += "\"rx\":" + String((unsigned long)st.rxCount) + ",";
+  json += "\"fwdMesh\":" + String((unsigned long)st.fwdMeshCount) + ",";
+  json += "\"fwdMqtt\":" + String((unsigned long)st.fwdMqttCount) + ",";
+  json += "\"fwdLoRa\":" + String((unsigned long)st.fwdLoRaCount) + ",";
+  json += "\"loraTx\":" + String((unsigned long)st.loraTxCount) + ",";
+  json += "\"loraRx\":" + String((unsigned long)st.loraRxCount) + ",";
+  json += "\"lastLoRaRssi\":" + String((int)st.lastLoRaRssi) + ",";
+  json += "\"lastLoRaCallsign\":\"" + jsonEscape(st.lastLoRaCallsign ? st.lastLoRaCallsign : "") + "\",";
+  json += "\"strictLoRaWtw\":" + String(UM_STRICT_WTW_LORA ? "true" : "false") + ",";
+  json += "\"emergency112\":" + String((unsigned long)st.emergency112Count) + ",";
+  json += "\"lastEvent\":\"" + jsonEscape(st.lastEvent ? st.lastEvent : "Idle") + "\",";
+  json += "\"lastPublicMsg\":\"" + jsonEscape(st.lastPublicMsg ? st.lastPublicMsg : "") + "\",";
+  json += "\"lastPublicFrom\":\"" + jsonEscape(st.lastPublicFrom ? st.lastPublicFrom : "") + "\",";
+
+  uint32_t now = millis();
+  json += "\"activeClients\":[";
+  if (_clientDir) {
+    for (size_t i = 0; i < _clientDir->count(); i++) {
+      const UMClientEntry* c = _clientDir->at(i);
+      if (!c) continue;
+      if (i > 0) json += ",";
+      char cMac[18];
+      umMacToString(c->clientMac, cMac);
+      uint32_t ageSec = (uint32_t)(now - c->lastSeenMs) / 1000UL;
+      json += "{\"mac\":\"" + String(cMac) + "\"" +
+              ",\"name\":\"" + jsonEscape(c->nodeName) + "\"" +
+              ",\"msgs\":" + String((unsigned long)c->msgCount) +
+              ",\"ageSec\":" + String((unsigned long)ageSec) + "}";
+    }
+  }
+  json += "],";
+
+  json += "\"knownWijks\":[";
+  if (_wijkDir) {
+    for (size_t i = 0; i < _wijkDir->count(); i++) {
+      const UMWijkEntry* e = _wijkDir->at(i);
+      if (!e) continue;
+      if (i > 0) json += ",";
+      char wMac[18];
+      umMacToString(e->wijkMac, wMac);
+      const char* rLbl = (e->role == 2) ? "WTW-GW" : ((e->role == 1) ? "COORD" : "NODE");
+      uint32_t ageSec = (uint32_t)(now - e->lastSeenMs) / 1000UL;
+      json += "{\"wijkMac\":\"" + String(wMac) + "\"" +
+              ",\"name\":\"" + jsonEscape(e->wijkName) + "\"" +
+              ",\"lat\":" + String(e->latitude(), 6) +
+              ",\"lon\":" + String(e->longitude(), 6) +
+              ",\"role\":\"" + String(rLbl) + "\"" +
+              ",\"clients\":" + String((unsigned)e->clientCount) +
+              ",\"hops\":" + String((unsigned)e->hops) +
+              ",\"ageSec\":" + String((unsigned long)ageSec) + "}";
+    }
+  }
+  json += "]}";
+  _server.send(200, "application/json", json);
+}
+
+void UMWebConfig::handleChatGet() {
+  const UMNodeConfig& cfg = _config->data();
+  char myMac[18];
+  umMacToString(_localMac, myMac);
+  String json;
+  json.reserve(2400);
+  json += "{\"myMac\":\"" + String(myMac) + "\"" +
+          ",\"nodeName\":\"" + jsonEscape(cfg.nodeName) + "\"" +
+          ",\"channel\":\"" + jsonEscape(cfg.channel) + "\",\"messages\":[";
+
+  size_t startIdx = (_chatCount == CHAT_CAPACITY) ? _chatWriteIdx : 0;
+  for (size_t i = 0; i < _chatCount; i++) {
+    const UMChatMessage& m = _chatLog[(startIdx + i) % CHAT_CAPACITY];
+    if (i > 0) json += ",";
+    json += "{\"id\":" + String((unsigned long)m.id) +
+            ",\"t\":" + String((unsigned long)m.uptimeSec) +
+            ",\"ch\":\"" + jsonEscape(m.channelId) + "\"" +
+            ",\"fromWijk\":\"" + jsonEscape(m.originWijk) + "\"" +
+            ",\"toWijk\":\"" + jsonEscape(m.targetWijk) + "\"" +
+            ",\"toClient\":\"" + jsonEscape(m.targetClient) + "\"" +
+            ",\"tx\":" + String(m.outgoing ? "true" : "false") +
+            ",\"em\":" + String(m.emergency112 ? "true" : "false") +
+            ",\"sender\":\"" + jsonEscape(m.sender) + "\"" +
+            ",\"text\":\"" + jsonEscape(m.text) + "\"}";
+  }
+  json += "]}";
+  _server.send(200, "application/json", json);
+}
+
+void UMWebConfig::handleChatPost() {
+  if (!_chatSendHandler) {
+    _server.send(400, "application/json", "{\"ok\":false,\"error\":\"chat disabled\"}");
+    return;
+  }
+  String msg = _server.hasArg("msg") ? _server.arg("msg") : "";
+  msg.trim();
+  if (msg.length() == 0) {
+    _server.send(400, "application/json", "{\"ok\":false,\"error\":\"empty message\"}");
+    return;
+  }
+  String ch = _server.hasArg("channel") ? _server.arg("channel") : String(UM_CHANNEL_1_NAME);
+  ch.trim();
+  if (ch.length() == 0) ch = UM_CHANNEL_1_NAME;
+
+  uint8_t targetWijk[6]   = {0}; // Default = 00..00 (Local Wijk only)
+  uint8_t targetClient[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+
+  if (_server.hasArg("targetWijk")) {
+    String tw = _server.arg("targetWijk");
+    tw.trim();
+    if (tw.length() > 0) {
+      umParseMacString(tw.c_str(), targetWijk);
+    }
+  }
+  if (_server.hasArg("targetClient")) {
+    String tc = _server.arg("targetClient");
+    tc.trim();
+    if (tc.length() > 0) {
+      uint8_t parsed[6];
+      if (umParseMacString(tc.c_str(), parsed) && !umMacIsZero(parsed)) {
+        umMacCopy(targetClient, parsed);
+      }
+    }
+  }
+
+  bool emergency = (ch == UM_CHANNEL_112_NAME) ||
+                   (_server.hasArg("emergency") && _server.arg("emergency") != "0");
+  if (emergency) {
+    ch = UM_CHANNEL_112_NAME;
+    umMacSetBroadcast(targetWijk);
+    umMacSetBroadcast(targetClient);
+  }
+
+  bool sent = _chatSendHandler(ch.c_str(), targetWijk, targetClient, msg.c_str(), emergency);
+  if (sent) {
+    addChatMessage(ch.c_str(), "LOCAL", _localMac, targetWijk, targetClient, msg.c_str(), true, emergency);
+  } else {
+    String failTxt = "[TX FAILED] " + msg;
+    addChatMessage(ch.c_str(), "LOCAL", _localMac, targetWijk, targetClient, failTxt.c_str(), true, emergency);
+  }
+
+  _server.send(200, "application/json", sent ? "{\"ok\":true}" : "{\"ok\":false}");
+}
+
+void UMWebConfig::handleDiscoverPost() {
+  bool ok = _discoverHandler ? _discoverHandler() : false;
+  _server.send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
+}
+
+void UMWebConfig::handleSave() {
+  if (!requireAuth()) return;
+  if (!_config) {
+    _server.send(500, "text/plain", "Config unavailable");
+    return;
+  }
+
+  UMNodeConfig next = _config->data();
+  if (_server.hasArg("nodeName")) {
+    String nm = _server.arg("nodeName");
+    nm.trim();
+    if (nm.length() > 0) {
+      strncpy(next.nodeName, nm.c_str(), sizeof(next.nodeName) - 1);
+      next.nodeName[sizeof(next.nodeName) - 1] = '\0';
+    }
+  }
+  if (_server.hasArg("lat")) {
+    next.latitude = strtof(_server.arg("lat").c_str(), nullptr);
+  }
+  if (_server.hasArg("lon")) {
+    next.longitude = strtof(_server.arg("lon").c_str(), nullptr);
+  }
+  if (_server.hasArg("callsign")) {
+    strncpy(next.callsign, _server.arg("callsign").c_str(), sizeof(next.callsign) - 1);
+    next.callsign[sizeof(next.callsign) - 1] = '\0';
+  }
+  if (_server.hasArg("maxHops")) {
+    next.maxLoRaHops = (uint8_t)constrain(_server.arg("maxHops").toInt(), 1, 7);
+  }
+  if (_server.hasArg("wifiCh")) {
+    next.wifiChannel = (uint8_t)constrain(_server.arg("wifiCh").toInt(), 1, 13);
+  }
+  next.hamEmergency112Relay = _server.hasArg("ham112");
+
+  // Save 5-channel slots
+  for (int i = 0; i < UM_MAX_CHANNELS; i++) {
+    String pfx = "c" + String(i) + "_";
+    if (i >= 2) {
+      next.channels[i].enabled = _server.hasArg(pfx + "en");
+      if (_server.hasArg(pfx + "id")) {
+        strncpy(next.channels[i].channelId, _server.arg(pfx + "id").c_str(), sizeof(next.channels[i].channelId) - 1);
+        next.channels[i].channelId[sizeof(next.channels[i].channelId) - 1] = '\0';
+      }
+      if (_server.hasArg(pfx + "sl")) {
+        strncpy(next.channels[i].salt, _server.arg(pfx + "sl").c_str(), sizeof(next.channels[i].salt) - 1);
+        next.channels[i].salt[sizeof(next.channels[i].salt) - 1] = '\0';
+      }
+    }
+    if (_server.hasArg(pfx + "mq")) {
+      strncpy(next.channels[i].mqttEndpoint, _server.arg(pfx + "mq").c_str(), sizeof(next.channels[i].mqttEndpoint) - 1);
+      next.channels[i].mqttEndpoint[sizeof(next.channels[i].mqttEndpoint) - 1] = '\0';
+    }
+  }
+
+  // Admin credentials
+  if (_server.hasArg("webUser")) {
+    String u = _server.arg("webUser");
+    u.trim();
+    if (u.length() > 0) {
+      strncpy(next.webUser, u.c_str(), sizeof(next.webUser) - 1);
+      next.webUser[sizeof(next.webUser) - 1] = '\0';
+    }
+  }
+  if (_server.hasArg("webPass")) {
+    String p = _server.arg("webPass");
+    if (p.length() > 0) {
+      strncpy(next.webPass, p.c_str(), sizeof(next.webPass) - 1);
+      next.webPass[sizeof(next.webPass) - 1] = '\0';
+    }
+  }
+
+  _config->save(next);
+  _timeoutMs = 0;
+  handleConfigPage("Saved to NVS! Click Reboot to apply changes.");
+}
+
+void UMWebConfig::handleReset() {
+  if (!requireAuth()) return;
+  if (_config) {
+    _config->reset();
+  }
+  handleConfigPage("NVS cleared. Compile-time defaults restored.");
+}
+
+void UMWebConfig::handleReboot() {
+  if (!requireAuth()) return;
+  _server.send(200, "text/html", "<html><body style='font-family:sans-serif;background:#0d1117;color:#eee'><h2>Rebooting...</h2></body></html>");
+  delay(300);
+  ESP.restart();
+}
+
+#endif // ESP32 && UM_FEATURE_WEBCONFIG

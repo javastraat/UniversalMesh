@@ -69,7 +69,11 @@ UMStatusDisplay::UMStatusDisplay()
     _i2cAddr(0x3C),
     _lastRenderMs(0),
     _lastHash(0),
-    _heartbeatPhase(0) {
+    _heartbeatPhase(0),
+    _on(true),
+    _wakeMs(0),
+    _btnWasDown(false),
+    _last112Count(0) {
   memset(_oledBuf, 0, sizeof(_oledBuf));
 }
 
@@ -324,6 +328,11 @@ bool UMStatusDisplay::begin() {
     for (uint8_t c : initSeq) oledCommand(c);
     oledClear();
     oledFlush();
+#if UM_DISPLAY_BUTTON_PIN >= 0
+    pinMode(UM_DISPLAY_BUTTON_PIN, INPUT_PULLUP);
+#endif
+    _on = true;
+    _wakeMs = millis();
     return true;
   }
 
@@ -331,6 +340,11 @@ bool UMStatusDisplay::begin() {
   // No I2C OLED detected and LoRa SPI is not active -> initialize TTGO T-Display ST7789 TFT
   if (initSt7789()) {
     _type = UM_DISP_TFT_ST7789;
+#if UM_DISPLAY_BUTTON_PIN >= 0
+    pinMode(UM_DISPLAY_BUTTON_PIN, INPUT_PULLUP);
+#endif
+    _on = true;
+    _wakeMs = millis();
     return true;
   }
 #endif
@@ -487,8 +501,48 @@ void UMStatusDisplay::renderTft(const UMDisplayState& s) {
 }
 #endif // !UM_PLUGIN_LORA_EX && !UM_DISPLAY_DISABLE_TFT
 
+void UMStatusDisplay::setPower(bool on) {
+  if (_type == UM_DISP_NONE || on == _on) return;
+  _on = on;
+  if (_type == UM_DISP_OLED_SSD1306) {
+    oledCommand(on ? 0xAF : 0xAE);   // display on / off (sleep), the buffer is kept
+  }
+#if !defined(UM_PLUGIN_LORA_EX) && !defined(UM_DISPLAY_DISABLE_TFT)
+  else if (_type == UM_DISP_TFT_ST7789) {
+    tftWriteCmd(on ? 0x29 : 0x28);   // DISPON / DISPOFF
+    digitalWrite(UM_TFT_BL, on ? HIGH : LOW);
+  }
+#endif
+  if (on) _lastHash = 0;             // draw the current state at once
+  UM_DEBUG_PRINTF("[DISPLAY] %s\n", on ? "On" : "Off (press the button to wake)");
+}
+
+void UMStatusDisplay::wake() {
+  _wakeMs = millis();
+  setPower(true);
+}
+
+void UMStatusDisplay::handlePower(const UMDisplayState& state) {
+#if UM_DISPLAY_BUTTON_PIN >= 0
+  bool down = (digitalRead(UM_DISPLAY_BUTTON_PIN) == LOW);
+  if (down && !_btnWasDown) wake();   // press (falling edge)
+  _btnWasDown = down;
+#endif
+  if (state.emergency112Count != _last112Count) {
+    if (state.emergency112Count > _last112Count) wake();   // new 112 emergency
+    _last112Count = state.emergency112Count;
+  }
+  if (state.webConfigActive) _wakeMs = millis();             // setup AP: keep the SSID visible
+#if UM_DISPLAY_TIMEOUT_S > 0
+  if (_on && (millis() - _wakeMs >= (uint32_t)UM_DISPLAY_TIMEOUT_S * 1000UL)) setPower(false);
+#endif
+}
+
 void UMStatusDisplay::render(const UMDisplayState& state, bool force) {
   if (_type == UM_DISP_NONE) return;
+
+  handlePower(state);
+  if (!_on) return;
 
   uint32_t now = millis();
   if (!force && (now - _lastRenderMs < 500)) return;

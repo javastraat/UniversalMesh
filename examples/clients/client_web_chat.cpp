@@ -143,9 +143,20 @@ void setup() {
   }
 #endif
 
-  bool hasWifiCreds = (strcmp(WIFI_SSID, "YOUR SSID HERE") != 0 && WIFI_SSID[0] != '\0');
+  const char* wifiSsid = umConfig.data().wifiSsid[0] ? umConfig.data().wifiSsid : WIFI_SSID;
+  const char* wifiPass = umConfig.data().wifiSsid[0] ? umConfig.data().wifiPass : WIFI_PASS;
+  bool hasWifiCreds = (wifiSsid && wifiSsid[0] != '\0' && strcmp(wifiSsid, "YOUR SSID HERE") != 0);
   if (hasWifiCreds) {
-    UniversalMesh::connectWiFiOnChannel(WIFI_SSID, WIFI_PASS, umConfig.data().wifiChannel, 15000);
+    UniversalMesh::connectWiFiOnChannel(wifiSsid, wifiPass, umConfig.data().wifiChannel, 15000);
+  } else {
+#if defined(UM_FEATURE_WEBCONFIG)
+    Serial.println("[WIFI] No Wi-Fi configured; starting 60s Captive Portal (192.168.4.1)...");
+    webConfig.begin(umConfig, UM_WEBCONFIG_AUTO_TIMEOUT_MS);
+    while (webConfig.isActive()) {
+      webConfig.update();
+      delay(10);
+    }
+#endif
   }
 
   uint8_t ch = umConfig.data().wifiChannel;

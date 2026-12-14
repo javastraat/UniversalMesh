@@ -11,6 +11,10 @@
   #include <WiFi.h>
   #include <WebServer.h>
   #include <DNSServer.h>
+  #if !defined(UM_NO_OTA)
+    #include <Update.h>
+    #include <esp_ota_ops.h>
+  #endif
 
 struct UMWebStatusSnapshot {
   bool        wifiConnected;
@@ -125,6 +129,12 @@ class UMWebConfig {
     size_t                 _chatWriteIdx;
     size_t                 _chatCount;
     uint32_t               _nextChatId;
+#if !defined(UM_NO_OTA)
+    bool                   _otaAuthOk;
+    bool                   _otaOk;
+    size_t                 _otaBytes;
+    char                   _otaError[64];
+#endif
 
     void registerRoutes();
     bool requireAuth();
@@ -138,6 +148,10 @@ class UMWebConfig {
     void handleSave();
     void handleReset();
     void handleReboot();
+#if !defined(UM_NO_OTA)
+    void handleOtaUpload();
+    void handleOtaComplete();
+#endif
 
     String buildHtmlHead(const char* title, bool configTabActive);
     String buildStatusHtml();

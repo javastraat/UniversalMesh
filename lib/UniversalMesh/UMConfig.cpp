@@ -43,6 +43,12 @@ void UMConfig::loadDefaults(UMNodeConfig& cfg) {
   cfg.hamEmergency112Relay = (UM_DEFAULT_HAM_112_RELAY != 0);
   safeCopyStr(cfg.webUser, sizeof(cfg.webUser), UM_DEFAULT_WEB_USER);
   safeCopyStr(cfg.webPass, sizeof(cfg.webPass), UM_DEFAULT_WEB_PASS);
+  cfg.wifiSsid[0]   = '\0';
+  cfg.wifiPass[0]   = '\0';
+  cfg.mqttBroker[0] = '\0';
+  cfg.mqttPort      = 1883;
+  cfg.mqttUser[0]   = '\0';
+  cfg.mqttPass[0]   = '\0';
 
   // Slot 0: Default Public Channel "1"
   cfg.channels[0].enabled = true;
@@ -83,6 +89,14 @@ void UMConfig::sanitize(UMNodeConfig& cfg) {
   cfg.callsign[sizeof(cfg.callsign) - 1] = '\0';
   cfg.webUser[sizeof(cfg.webUser) - 1] = '\0';
   cfg.webPass[sizeof(cfg.webPass) - 1] = '\0';
+  cfg.wifiSsid[sizeof(cfg.wifiSsid) - 1] = '\0';
+  cfg.wifiPass[sizeof(cfg.wifiPass) - 1] = '\0';
+  cfg.mqttBroker[sizeof(cfg.mqttBroker) - 1] = '\0';
+  cfg.mqttUser[sizeof(cfg.mqttUser) - 1] = '\0';
+  cfg.mqttPass[sizeof(cfg.mqttPass) - 1] = '\0';
+  if (cfg.mqttPort == 0) {
+    cfg.mqttPort = 1883;
+  }
 
   if (cfg.channel[0] == '\0') {
     safeCopyStr(cfg.channel, sizeof(cfg.channel), UM_CHANNEL_1_NAME);
@@ -176,6 +190,12 @@ bool UMConfig::load() {
   getStr("callsign", UM_DEFAULT_CALLSIGN, _cfg.callsign, sizeof(_cfg.callsign));
   getStr("wuser", UM_DEFAULT_WEB_USER, _cfg.webUser, sizeof(_cfg.webUser));
   getStr("wpass", UM_DEFAULT_WEB_PASS, _cfg.webPass, sizeof(_cfg.webPass));
+  getStr("wssid", "", _cfg.wifiSsid, sizeof(_cfg.wifiSsid));
+  getStr("wpassw", "", _cfg.wifiPass, sizeof(_cfg.wifiPass));
+  getStr("mqhost", "", _cfg.mqttBroker, sizeof(_cfg.mqttBroker));
+  getStr("mquser", "", _cfg.mqttUser, sizeof(_cfg.mqttUser));
+  getStr("mqpass", "", _cfg.mqttPass, sizeof(_cfg.mqttPass));
+  _cfg.mqttPort = prefs.isKey("mqport") ? prefs.getUShort("mqport", 1883) : 1883;
 
   _cfg.latitude             = prefs.isKey("lat")      ? prefs.getFloat("lat", (float)UM_DEFAULT_LATITUDE) : (float)UM_DEFAULT_LATITUDE;
   _cfg.longitude            = prefs.isKey("lon")      ? prefs.getFloat("lon", (float)UM_DEFAULT_LONGITUDE) : (float)UM_DEFAULT_LONGITUDE;
@@ -238,6 +258,12 @@ bool UMConfig::save() {
   prefs.putString("callsign", _cfg.callsign);
   prefs.putString("wuser", _cfg.webUser);
   prefs.putString("wpass", _cfg.webPass);
+  prefs.putString("wssid", _cfg.wifiSsid);
+  prefs.putString("wpassw", _cfg.wifiPass);
+  prefs.putString("mqhost", _cfg.mqttBroker);
+  prefs.putUShort("mqport", _cfg.mqttPort);
+  prefs.putString("mquser", _cfg.mqttUser);
+  prefs.putString("mqpass", _cfg.mqttPass);
   prefs.putFloat("lat", _cfg.latitude);
   prefs.putFloat("lon", _cfg.longitude);
   prefs.putUChar("role", _cfg.role);

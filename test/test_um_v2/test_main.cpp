@@ -292,6 +292,10 @@ static bool test_um_config() {
   strcpy(custom.channels[2].channelId, "garden");
   strcpy(custom.channels[2].salt, "g-salt");
   strcpy(custom.channels[2].mqttEndpoint, "10.0.0.5:1883/home/garden");
+  strcpy(custom.wifiSsid, "MyWijkWiFi");
+  strcpy(custom.wifiPass, "SuperSecretWiFi");
+  strcpy(custom.mqttBroker, "10.0.0.10");
+  custom.mqttPort = 1884;
 
   ASSERT_TRUE(cfg.save(custom));
   ASSERT_TRUE(cfg.hasStoredConfig());
@@ -305,6 +309,10 @@ static bool test_um_config() {
   ASSERT_TRUE(reloaded.data().hamEmergency112Relay);
   ASSERT_EQ(strcmp(reloaded.data().webUser, "admin"), 0);
   ASSERT_EQ(strcmp(reloaded.data().webPass, "admin"), 0);
+  ASSERT_EQ(strcmp(reloaded.data().wifiSsid, "MyWijkWiFi"), 0);
+  ASSERT_EQ(strcmp(reloaded.data().wifiPass, "SuperSecretWiFi"), 0);
+  ASSERT_EQ(strcmp(reloaded.data().mqttBroker, "10.0.0.10"), 0);
+  ASSERT_EQ(reloaded.data().mqttPort, 1884);
   ASSERT_TRUE(reloaded.data().channels[0].enabled);
   ASSERT_EQ(strcmp(reloaded.data().channels[0].channelId, "1"), 0);
   ASSERT_TRUE(reloaded.data().channels[1].enabled);

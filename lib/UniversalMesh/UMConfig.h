@@ -38,6 +38,12 @@ struct UMNodeConfig {
   bool          hamEmergency112Relay; // Allow decrypted 112 relay on 433 MHz HAM band
   char          webUser[24];          // HTTP Basic Auth username (default "admin")
   char          webPass[24];          // HTTP Basic Auth password (default "admin")
+  char          wifiSsid[33];         // Optional NVS Wi-Fi SSID (overrides secrets.h; enables Web-Flasher setup)
+  char          wifiPass[65];         // Optional NVS Wi-Fi password
+  char          mqttBroker[64];       // Optional NVS MQTT broker host/IP
+  uint16_t      mqttPort;             // Optional NVS MQTT broker port (default 1883)
+  char          mqttUser[32];         // Optional NVS MQTT username
+  char          mqttPass[32];         // Optional NVS MQTT password
   UMChannelSlot channels[UM_MAX_CHANNELS];
   bool          configured;           // True when explicitly persisted in NVS
 };

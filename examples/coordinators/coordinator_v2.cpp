@@ -158,14 +158,16 @@ void setup() {
   }
 #endif
 
-  bool hasWifiCreds = (strcmp(WIFI_SSID, "YOUR SSID HERE") != 0 && WIFI_SSID[0] != '\0');
+  const char* wifiSsid = umConfig.data().wifiSsid[0] ? umConfig.data().wifiSsid : WIFI_SSID;
+  const char* wifiPass = umConfig.data().wifiSsid[0] ? umConfig.data().wifiPass : WIFI_PASS;
+  bool hasWifiCreds = (wifiSsid && wifiSsid[0] != '\0' && strcmp(wifiSsid, "YOUR SSID HERE") != 0);
   if (hasWifiCreds) {
-    UniversalMesh::connectWiFiOnChannel(WIFI_SSID, WIFI_PASS, umConfig.data().wifiChannel, 15000);
+    UniversalMesh::connectWiFiOnChannel(wifiSsid, wifiPass, umConfig.data().wifiChannel, 15000);
   }
 
   if (WiFi.status() != WL_CONNECTED) {
 #if defined(UM_FEATURE_WEBCONFIG)
-    if (!umConfig.hasStoredConfig()) {
+    if (!hasWifiCreds || !umConfig.hasStoredConfig()) {
       webConfig.begin(umConfig, UM_WEBCONFIG_AUTO_TIMEOUT_MS);
       refreshDisplay(true, true);
       while (webConfig.isActive()) {
@@ -179,10 +181,21 @@ void setup() {
 
   uint8_t ch = (WiFi.status() == WL_CONNECTED) ? WiFi.channel() : umConfig.data().wifiChannel;
   String clientId = "UMCoordinatorV2-" + String(random(0xffff), HEX);
-  const char* mqttHost = (strcmp(MQTT_BROKER, "MQTT BROKER IP HERE") != 0) ? MQTT_BROKER : nullptr;
+  const char* mqttHost = nullptr;
+  uint16_t    mqttPort = MQTT_PORT;
+  const char* mqttUser = MQTT_USER;
+  const char* mqttPass = MQTT_PASS;
+  if (umConfig.data().mqttBroker[0] != '\0') {
+    mqttHost = umConfig.data().mqttBroker;
+    mqttPort = umConfig.data().mqttPort;
+    mqttUser = umConfig.data().mqttUser;
+    mqttPass = umConfig.data().mqttPass;
+  } else if (strcmp(MQTT_BROKER, "MQTT BROKER IP HERE") != 0 && MQTT_BROKER[0] != '\0') {
+    mqttHost = MQTT_BROKER;
+  }
 
   bridge.configureFromConfig(umConfig.data());
-  bridge.begin(ch, mqttHost, MQTT_PORT, clientId.c_str(), MQTT_USER, MQTT_PASS);
+  bridge.begin(ch, mqttHost, mqttPort, clientId.c_str(), mqttUser, mqttPass);
 
 #if defined(UM_FEATURE_WEBCONFIG)
   webConfig.setLocalMac(bridge.mesh().localMac());

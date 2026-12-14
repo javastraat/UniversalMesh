@@ -2,8 +2,10 @@
 
 > *Imagined by a human, created by AI — built with **Gemini** & **Antigravity**.*
 
-## Need a GUI and more examples?
-**For more examples (LilyGO, ESP32, ESP8266, etc.) please check out https://github.com/javastraat/UniversalMesh-Gui**
+## Need a GUI, Web Flasher, or Library Integration Guide?
+* **One-Click GitHub Web Flasher (Chrome / Edge USB):** https://johestephan.github.io/UniversalMesh/
+* **Using UniversalMesh as a Library (with ESP32 Display Example):** [docs/USING_AS_LIBRARY.md](docs/USING_AS_LIBRARY.md)
+* **More examples & GUI (LilyGO, ESP32, ESP8266, etc.):** https://github.com/javastraat/UniversalMesh-Gui
 
 ---
 
@@ -57,11 +59,11 @@ Just like dialing a telephone number:
   * `WijkDirectory` dynamically populates the Web-UI's **Wijk Prefix dropdown** and is immediately shared with newly registered local clients.
 * **Automatic Client Registration (`ClientDirectory`, Last 25 Active Clients):**
   * Clients (`MESH_NODE`) send `UM_PAYLOAD_CLIENT_REG_REQ` (`0x23`) on boot and every 60 seconds; Coordinators reply with `UM_PAYLOAD_CLIENT_REG_ACK` (`0x24`) + known Wijk prefixes and keep an LRU table of the last 25 active clients.
-* **Zero-CDN Tabbed Web-UI with HTTP Basic Auth (`UMWebConfig`):**
+* **Zero-CDN Tabbed Web-UI with HTTP Basic Auth & Wireless HTTP OTA (`UMWebConfig`):**
   * **Tab 1 (`/` — Status & Chat):** Live radio/mesh/LoRa telemetry, Channel `1` last public message, Active Registered Clients table, Discovered Wijk Prefixes table, and a **Telephone-Style Prefix Chat Dialer** (select Channel, pick Wijk Prefix from discovered Wijks, optional Target Client MAC).
-  * **Tab 2 (`/config`, `/save`, `/reset`, `/reboot`):** Protected by **HTTP Basic Authentication** (default `admin` / `admin`), configuring Node/Wijk Name, Latitude/Longitude, HAM Callsign, 433 MHz 112 Relay, Wi-Fi channel, Max LoRa Hops, all 5 channels, and admin credentials in NVS.
+  * **Tab 2 (`/config`, `/save`, `/reset`, `/reboot`, `/ota`):** Protected by **HTTP Basic Authentication** (default `admin` / `admin`), configuring Wi-Fi & MQTT NVS overrides (zero-code Captive Portal setup for Web-Flashed devices!), Node/Wijk Name, Latitude/Longitude, HAM Callsign, 433 MHz 112 Relay, Wi-Fi channel, Max LoRa Hops, all 5 channels, admin credentials, and **streaming HTTP OTA firmware updates** (browser progress bar or `curl -u admin:admin -F firmware=@firmware.bin http://<ip>/ota`).
 * **Built-In Status Display (`UMStatusDisplay`):**
-  * Zero-external-dependency auto-probing driver for **I2C SSD1306 OLED** (TTGO LoRa32 V2.1, T-Beam, Heltec V2/V3) and **SPI ST7789 TFT** (TTGO T-Display), showing live Wijk short MAC, active client count, IP, TX/RX/FWD counters, LoRa band, and `112` alert banners.
+  * Zero-external-dependency auto-probing driver for **I2C SSD1306 OLED** (TTGO LoRa32 V2.1, T-Beam, Heltec V2/V3) and **SPI ST7789 TFT** (TTGO T-Display), showing live Wijk short MAC, active client count, IP, TX/RX/FWD counters, LoRa band, `112` alert banners, and automatic screen sleep (`UM_DISPLAY_TIMEOUT_S = 60`, wake on BOOT/PRG button or new `112`).
 * **Phase 5 Companion Protocol (`UM_PLUGIN_COMPANION`):**
   * CRC-16/CCITT binary framing, Nordic UART Service (NUS) UUIDs, and `UMBiometricEmergencyPayload` (`0x10`).
 * **Full v1 Backward Compatibility:**

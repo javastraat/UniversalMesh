@@ -189,24 +189,53 @@ void setup() {
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
 
+  // Resolve Wi-Fi & MQTT credentials: NVS override first (Web-Flasher / Captive Portal), then secrets.h
+  const char* wifiSsid = umConfig.data().wifiSsid[0] ? umConfig.data().wifiSsid : WIFI_SSID;
+  const char* wifiPass = umConfig.data().wifiSsid[0] ? umConfig.data().wifiPass : WIFI_PASS;
+  bool hasWifiCreds = (wifiSsid && wifiSsid[0] != '\0' && strcmp(wifiSsid, "YOUR SSID HERE") != 0);
+
   const char* mqttHost = nullptr;
-#ifdef WIFI_SSID
-  if (strcmp(WIFI_SSID, "YOUR SSID HERE") != 0 && WIFI_SSID[0] != '\0') {
-    if (UniversalMesh::connectWiFiOnChannel(WIFI_SSID, WIFI_PASS, umConfig.data().wifiChannel, 12000)) {
-      umConfig.data().wifiChannel = WiFi.channel();
-      if (strcmp(MQTT_BROKER, "MQTT BROKER IP HERE") != 0) {
-        mqttHost = MQTT_BROKER;
-      }
-    }
+  uint16_t    mqttPort = MQTT_PORT;
+  const char* mqttUser = MQTT_USER;
+  const char* mqttPass = MQTT_PASS;
+
+  if (umConfig.data().mqttBroker[0] != '\0') {
+    mqttHost = umConfig.data().mqttBroker;
+    mqttPort = umConfig.data().mqttPort;
+    mqttUser = umConfig.data().mqttUser;
+    mqttPass = umConfig.data().mqttPass;
+  } else if (strcmp(MQTT_BROKER, "MQTT BROKER IP HERE") != 0 && MQTT_BROKER[0] != '\0') {
+    mqttHost = MQTT_BROKER;
   }
+
+  if (hasWifiCreds) {
+    if (UniversalMesh::connectWiFiOnChannel(wifiSsid, wifiPass, umConfig.data().wifiChannel, 12000)) {
+      umConfig.data().wifiChannel = WiFi.channel();
+    }
+  } else {
+#if defined(UM_FEATURE_WEBCONFIG)
+    // Fresh Web-Flashed gateway with no Wi-Fi configured -> open 60s setup AP (UniversalMesh-XXXX)
+    Serial.println("[WIFI] No Wi-Fi configured; starting 60s Captive Portal (192.168.4.1)...");
+    webConfig.begin(umConfig, UM_WEBCONFIG_AUTO_TIMEOUT_MS);
+    refreshGatewayDisplay(true, true);
+    while (webConfig.isActive()) {
+      webConfig.update();
+      refreshGatewayDisplay(true);
+      delay(10);
+    }
 #endif
+  }
+
+  if (WiFi.status() != WL_CONNECTED) {
+    mqttHost = nullptr;
+  }
 
 #if defined(UM_PLUGIN_LORA_EX)
   String clientId = "UM-WTW-" + String(random(0xffff), HEX);
-  gateway.beginGateway(umConfig.data(), mqttHost, MQTT_PORT, clientId.c_str(), MQTT_USER, MQTT_PASS);
+  gateway.beginGateway(umConfig.data(), mqttHost, mqttPort, clientId.c_str(), mqttUser, mqttPass);
 #else
   gateway.configureFromConfig(umConfig.data());
-  gateway.begin(umConfig.data().wifiChannel, mqttHost, MQTT_PORT, "UM-Gateway", MQTT_USER, MQTT_PASS);
+  gateway.begin(umConfig.data().wifiChannel, mqttHost, mqttPort, "UM-Gateway", mqttUser, mqttPass);
 #endif
 
 #if defined(UM_PLUGIN_COMPANION)

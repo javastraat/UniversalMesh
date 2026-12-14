@@ -22,10 +22,19 @@ UMWebConfig::UMWebConfig()
     _clientDir(nullptr),
     _chatWriteIdx(0),
     _chatCount(0),
-    _nextChatId(1) {
+    _nextChatId(1)
+#if !defined(UM_NO_OTA)
+    , _otaAuthOk(false),
+    _otaOk(false),
+    _otaBytes(0)
+#endif
+{
   _apSsid[0] = '\0';
   umMacSetZero(_localMac);
   memset(_chatLog, 0, sizeof(_chatLog));
+#if !defined(UM_NO_OTA)
+  _otaError[0] = '\0';
+#endif
 }
 
 void UMWebConfig::addChatMessage(const char* channelId, const char* sender,
@@ -131,6 +140,11 @@ void UMWebConfig::registerRoutes() {
   _server.on("/save", HTTP_POST, [this]() { handleSave(); });
   _server.on("/reset", HTTP_POST, [this]() { handleReset(); });
   _server.on("/reboot", HTTP_POST, [this]() { handleReboot(); });
+#if !defined(UM_NO_OTA)
+  _server.on("/ota", HTTP_POST,
+             [this]() { handleOtaComplete(); },
+             [this]() { handleOtaUpload(); });
+#endif
   _server.onNotFound([this]() {
     if (!_staMode) {
       handleConfigPage();
@@ -517,6 +531,22 @@ String UMWebConfig::buildConfigHtml(const char* statusMsg) {
   }
   html += F("</div>");
 
+  // Wi-Fi & MQTT Network Override Card (enables zero-code Web-Flasher setup via Captive Portal)
+  html += F("<div class='card'><h2>Wi-Fi &amp; MQTT (NVS Override — Optional)</h2><div class='grid2'>");
+  html += "<label>Wi-Fi SSID<input type='text' name='wifiSsid' maxlength='32' placeholder='Leave blank for secrets.h' value='" + htmlEscape(cfg.wifiSsid) + "'></label>";
+  html += F("<label>Wi-Fi Password (blank = keep)<input type='password' name='wifiPass' maxlength='64' value=''></label>");
+  html += F("</div>");
+  if (cfg.role != 0) {
+    html += F("<div class='grid2'>");
+    html += "<label>MQTT Broker Host/IP<input type='text' name='mqttBroker' maxlength='63' placeholder='e.g. 192.168.1.10' value='" + htmlEscape(cfg.mqttBroker) + "'></label>";
+    html += "<label>MQTT Port<input type='number' name='mqttPort' min='1' max='65535' value='" + String(cfg.mqttPort) + "'></label>";
+    html += F("</div><div class='grid2'>");
+    html += "<label>MQTT User<input type='text' name='mqttUser' maxlength='31' value='" + htmlEscape(cfg.mqttUser) + "'></label>";
+    html += F("<label>MQTT Password (blank = keep)<input type='password' name='mqttPass' maxlength='31' value=''></label>");
+    html += F("</div>");
+  }
+  html += F("</div>");
+
   // Admin Basic Auth Card
   html += F("<div class='card'><h2>Web Config Protection (HTTP Basic Auth)</h2><div class='grid2'>");
   html += "<label>Username<input type='text' name='webUser' maxlength='23' value='" + htmlEscape(cfg.webUser) + "' required></label>";
@@ -524,6 +554,36 @@ String UMWebConfig::buildConfigHtml(const char* statusMsg) {
   html += F("</div></div>");
 
   html += F("<button class='btn-p' type='submit'>Save Configuration to NVS</button></form>");
+
+#if !defined(UM_NO_OTA)
+  const esp_partition_t* runPart = esp_ota_get_running_partition();
+  const char* partLabel = (runPart && runPart->label[0]) ? runPart->label : "app";
+  uint32_t freeKb = ESP.getFreeSketchSpace() / 1024UL;
+  html += F("<div class='card' style='margin-top:12px'><h2>Firmware Update (OTA)</h2>");
+  html += "<div class='meta'>Running: <b>v" UM_VERSION "</b> | Partition: <span class='mono'>" + String(partLabel) +
+          "</span> | Free OTA slot: <b>" + String((unsigned long)freeKb) + " KB</b></div>";
+  html += F("<div class='row'>"
+            "<input type='file' id='otaFile' accept='.bin' style='flex:1;color:#c9d1d9'>"
+            "<button type='button' id='otaBtn' class='btn-b' style='margin:0;white-space:nowrap' onclick='uploadOta()'>Upload .bin</button>"
+            "</div>"
+            "<progress id='otaProg' value='0' max='100' style='width:100%;margin-top:8px;display:none'></progress>"
+            "<div id='otaMsg' class='meta' style='margin-top:6px'>Select a compiled <code>firmware.bin</code> (not factory.bin) or upload via <code>curl -u admin:admin -F firmware=@firmware.bin http://&lt;ip&gt;/ota</code>.</div>"
+            "<script>"
+            "function uploadOta(){"
+            "const f=document.getElementById('otaFile').files[0];"
+            "if(!f){alert('Choose a .bin file first');return;}"
+            "const p=document.getElementById('otaProg'),m=document.getElementById('otaMsg'),b=document.getElementById('otaBtn');"
+            "p.style.display='block';p.value=0;b.disabled=true;m.textContent='Uploading '+f.name+' ('+Math.round(f.size/1024)+' KB)...';"
+            "const x=new XMLHttpRequest();x.open('POST','/ota',true);"
+            "x.upload.onprogress=e=>{if(e.lengthComputable){const pct=Math.round(e.loaded*100/e.total);p.value=pct;m.textContent='Flashing '+pct+'%...';}};"
+            "x.onload=()=>{b.disabled=false;try{const r=JSON.parse(x.responseText);"
+            "if(r.ok){p.value=100;m.innerHTML='<b style=\"color:#3fb950\">OTA complete! Rebooting... reloading in 10s.</b>';setTimeout(()=>location.href='/',10000);}"
+            "else{m.innerHTML='<b style=\"color:#f85149\">OTA failed: '+(r.error||x.status)+'</b>';}}"
+            "catch(e){m.innerHTML='<b style=\"color:#f85149\">OTA error (HTTP '+x.status+')</b>';}};"
+            "x.onerror=()=>{b.disabled=false;m.innerHTML='<b style=\"color:#f85149\">Connection lost during upload.</b>';};"
+            "const fd=new FormData();fd.append('firmware',f,f.name);x.send(fd);}"
+            "</script></div>");
+#endif
 
   html += F("<div class='row' style='margin-top:8px'>"
             "<form style='flex:1' method='POST' action='/reboot'><button class='btn-s' style='width:100%' type='submit'>Reboot</button></form>"
@@ -555,6 +615,14 @@ void UMWebConfig::handleStatusJson() {
   json.reserve(2400);
   json += "{";
   json += "\"version\":\"" UM_VERSION "\",";
+#if !defined(UM_NO_OTA)
+  const esp_partition_t* stPart = esp_ota_get_running_partition();
+  json += "\"otaEnabled\":true,";
+  json += "\"otaPartition\":\"" + jsonEscape((stPart && stPart->label[0]) ? stPart->label : "app") + "\",";
+  json += "\"freeSketchKB\":" + String((unsigned long)(ESP.getFreeSketchSpace() / 1024UL)) + ",";
+#else
+  json += "\"otaEnabled\":false,";
+#endif
   json += "\"role\":" + String((unsigned)cfg.role) + ",";
   json += "\"nodeName\":\"" + jsonEscape(cfg.nodeName) + "\",";
   json += "\"myMac\":\"" + jsonEscape(myMac) + "\",";
@@ -821,6 +889,44 @@ void UMWebConfig::handleSave() {
     }
   }
 
+  // Wi-Fi & MQTT NVS overrides
+  if (_server.hasArg("wifiSsid")) {
+    String s = _server.arg("wifiSsid");
+    s.trim();
+    strncpy(next.wifiSsid, s.c_str(), sizeof(next.wifiSsid) - 1);
+    next.wifiSsid[sizeof(next.wifiSsid) - 1] = '\0';
+  }
+  if (_server.hasArg("wifiPass")) {
+    String wp = _server.arg("wifiPass");
+    if (wp.length() > 0) {
+      strncpy(next.wifiPass, wp.c_str(), sizeof(next.wifiPass) - 1);
+      next.wifiPass[sizeof(next.wifiPass) - 1] = '\0';
+    }
+  }
+  if (_server.hasArg("mqttBroker")) {
+    String mb = _server.arg("mqttBroker");
+    mb.trim();
+    strncpy(next.mqttBroker, mb.c_str(), sizeof(next.mqttBroker) - 1);
+    next.mqttBroker[sizeof(next.mqttBroker) - 1] = '\0';
+  }
+  if (_server.hasArg("mqttPort")) {
+    int mp = _server.arg("mqttPort").toInt();
+    if (mp > 0 && mp <= 65535) next.mqttPort = (uint16_t)mp;
+  }
+  if (_server.hasArg("mqttUser")) {
+    String mu = _server.arg("mqttUser");
+    mu.trim();
+    strncpy(next.mqttUser, mu.c_str(), sizeof(next.mqttUser) - 1);
+    next.mqttUser[sizeof(next.mqttUser) - 1] = '\0';
+  }
+  if (_server.hasArg("mqttPass")) {
+    String mpw = _server.arg("mqttPass");
+    if (mpw.length() > 0) {
+      strncpy(next.mqttPass, mpw.c_str(), sizeof(next.mqttPass) - 1);
+      next.mqttPass[sizeof(next.mqttPass) - 1] = '\0';
+    }
+  }
+
   // Admin credentials
   if (_server.hasArg("webUser")) {
     String u = _server.arg("webUser");
@@ -857,5 +963,75 @@ void UMWebConfig::handleReboot() {
   delay(300);
   ESP.restart();
 }
+
+#if !defined(UM_NO_OTA)
+void UMWebConfig::handleOtaUpload() {
+  HTTPUpload& upload = _server.upload();
+  if (upload.status == UPLOAD_FILE_START) {
+    const char* user = (_config && _config->data().webUser[0]) ? _config->data().webUser : UM_DEFAULT_WEB_USER;
+    const char* pass = (_config && _config->data().webPass[0]) ? _config->data().webPass : UM_DEFAULT_WEB_PASS;
+    _otaAuthOk = _server.authenticate(user, pass);
+    _otaOk = false;
+    _otaBytes = 0;
+    _otaError[0] = '\0';
+    if (!_otaAuthOk) {
+      UM_DEBUG_PRINTLN("[OTA] Rejected unauthenticated upload attempt.");
+      return;
+    }
+    UM_DEBUG_PRINTF("[OTA] Start upload: %s (free sketch space=%lu bytes)\n",
+                    upload.filename.c_str(), (unsigned long)ESP.getFreeSketchSpace());
+    if (!Update.begin(UPDATE_SIZE_UNKNOWN, U_FLASH)) {
+      strncpy(_otaError, Update.errorString(), sizeof(_otaError) - 1);
+      _otaError[sizeof(_otaError) - 1] = '\0';
+      UM_DEBUG_PRINTF("[OTA] Update.begin failed: %s\n", _otaError);
+    }
+  } else if (upload.status == UPLOAD_FILE_WRITE) {
+    if (!_otaAuthOk || _otaError[0] != '\0') return;
+    size_t written = Update.write(upload.buf, upload.currentSize);
+    if (written != upload.currentSize) {
+      strncpy(_otaError, Update.errorString(), sizeof(_otaError) - 1);
+      _otaError[sizeof(_otaError) - 1] = '\0';
+      UM_DEBUG_PRINTF("[OTA] Write failed: %s\n", _otaError);
+    } else {
+      _otaBytes += written;
+    }
+  } else if (upload.status == UPLOAD_FILE_END) {
+    if (!_otaAuthOk || _otaError[0] != '\0') return;
+    if (Update.end(true)) {
+      _otaOk = true;
+      UM_DEBUG_PRINTF("[OTA] Success: %lu bytes written. Rebooting...\n", (unsigned long)_otaBytes);
+    } else {
+      strncpy(_otaError, Update.errorString(), sizeof(_otaError) - 1);
+      _otaError[sizeof(_otaError) - 1] = '\0';
+      UM_DEBUG_PRINTF("[OTA] Update.end failed: %s\n", _otaError);
+    }
+  } else if (upload.status == UPLOAD_FILE_ABORTED) {
+    if (_otaAuthOk) {
+      Update.abort();
+      strncpy(_otaError, "Upload aborted", sizeof(_otaError) - 1);
+      _otaError[sizeof(_otaError) - 1] = '\0';
+      UM_DEBUG_PRINTLN("[OTA] Upload aborted.");
+    }
+  }
+}
+
+void UMWebConfig::handleOtaComplete() {
+  if (!_otaAuthOk) {
+    requireAuth();
+    return;
+  }
+  _server.sendHeader("Connection", "close");
+  if (_otaOk) {
+    String json = "{\"ok\":true,\"bytes\":" + String((unsigned long)_otaBytes) +
+                  ",\"msg\":\"OTA complete, rebooting\"}";
+    _server.send(200, "application/json", json);
+    delay(400);
+    ESP.restart();
+  } else {
+    String json = "{\"ok\":false,\"error\":\"" + jsonEscape(_otaError[0] ? _otaError : "OTA failed") + "\"}";
+    _server.send(500, "application/json", json);
+  }
+}
+#endif // !UM_NO_OTA
 
 #endif // ESP32 && UM_FEATURE_WEBCONFIG

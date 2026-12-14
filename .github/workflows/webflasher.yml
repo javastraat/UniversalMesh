@@ -1,0 +1,155 @@
+name: Build & Deploy Web Flasher (GitHub Pages)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Cache PlatformIO packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio
+            ~/.cache/pip
+          key: pio-${{ runner.os }}-${{ hashFiles('platformio.ini', 'ini/*.ini', 'library.json') }}
+          restore-keys: |
+            pio-${{ runner.os }}-
+
+      - name: Install PlatformIO
+        run: pip install --upgrade platformio
+
+      - name: Run native unit tests
+        run: pio test -e native -v
+
+      - name: Build all Web Flasher & OTA firmware targets
+        run: |
+          ENVS=(
+            heltec_v3_wtw_433_ham
+            heltec_wtw_868
+            ttgo_wtw_433_ham
+            ttgo_wtw_868
+            heltec_wtw_433_ham
+            esp_client_c6
+            esp_client
+            esp_coordinator
+            esp_sensor
+          )
+          for e in "${ENVS[@]}"; do
+            echo "=== Building $e ==="
+            pio run -e "$e"
+          done
+
+      - name: Assemble GitHub Pages Web Flasher site & ESP Web Tools manifests
+        run: |
+          python3 - <<'PY'
+          import json, os, shutil, datetime, subprocess
+
+          os.makedirs("site/manifests", exist_ok=True)
+          os.makedirs("site/firmware", exist_ok=True)
+          os.makedirs("site/images", exist_ok=True)
+
+          shutil.copy("docs/flasher/index.html", "site/index.html")
+          for img in os.listdir("docs/images"):
+              src = os.path.join("docs/images", img)
+              if os.path.isfile(src):
+                  shutil.copy(src, os.path.join("site/images", img))
+
+          with open("library.json") as f:
+              version = json.load(f).get("version", "2.0.0")
+          ref_name = os.environ.get("GITHUB_REF_NAME", "")
+          if ref_name.startswith("v"):
+              version = ref_name.lstrip("v")
+          commit = os.environ.get("GITHUB_SHA", "local")[:7]
+          built_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+          targets = [
+              ("heltec_v3_wtw_433_ham", "UniversalMesh Heltec V3 (433 MHz HAM)", "ESP32-S3"),
+              ("heltec_wtw_868",        "UniversalMesh Heltec V3 (868 MHz ISM)", "ESP32-S3"),
+              ("ttgo_wtw_433_ham",      "UniversalMesh TTGO LoRa32 (433 MHz HAM)", "ESP32"),
+              ("ttgo_wtw_868",          "UniversalMesh LilyGO LoRa32 (868 MHz ISM)", "ESP32"),
+              ("heltec_wtw_433_ham",    "UniversalMesh Heltec V2 (433 MHz HAM)", "ESP32"),
+              ("esp_client_c6",         "UniversalMesh ESP32-C6 Web Client", "ESP32-C6"),
+              ("esp_client",            "UniversalMesh ESP32 Web Client", "ESP32"),
+              ("esp_coordinator",       "UniversalMesh ESP32 v2 Coordinator", "ESP32"),
+              ("esp_sensor",            "UniversalMesh ESP32 v2 Sensor", "ESP32"),
+          ]
+
+          for env, title, chip in targets:
+              bdir = os.path.join(".pio", "build", env)
+              odir = os.path.join("site", "firmware", env)
+              os.makedirs(odir, exist_ok=True)
+
+              ota_bin = os.path.join(bdir, "firmware.bin")
+              fac_bin = os.path.join(bdir, "firmware.factory.bin")
+              shutil.copy(ota_bin, os.path.join(odir, "firmware.bin"))
+
+              if os.path.exists(fac_bin):
+                  shutil.copy(fac_bin, os.path.join(odir, "firmware.factory.bin"))
+                  parts = [{"path": f"../firmware/{env}/firmware.factory.bin", "offset": 0}]
+              else:
+                  # Fallback: provide multi-part ESP Web Tools layout if factory image wasn't generated
+                  bl_offset = 0x0 if chip in ("ESP32-S3", "ESP32-C6") else 0x1000
+                  shutil.copy(os.path.join(bdir, "bootloader.bin"), os.path.join(odir, "bootloader.bin"))
+                  shutil.copy(os.path.join(bdir, "partitions.bin"), os.path.join(odir, "partitions.bin"))
+                  parts = [
+                      {"path": f"../firmware/{env}/bootloader.bin", "offset": bl_offset},
+                      {"path": f"../firmware/{env}/partitions.bin", "offset": 0x8000},
+                      {"path": f"../firmware/{env}/firmware.bin",   "offset": 0x10000},
+                  ]
+
+              manifest = {
+                  "name": title,
+                  "version": version,
+                  "new_install_prompt_erase": True,
+                  "builds": [
+                      {
+                          "chipFamily": chip,
+                          "parts": parts,
+                      }
+                  ],
+              }
+              with open(os.path.join("site", "manifests", f"{env}.json"), "w") as mf:
+                  json.dump(manifest, mf, indent=2)
+
+          with open("site/manifests/index.json", "w") as idx:
+              json.dump({"version": version, "commit": commit, "builtAt": built_at}, idx, indent=2)
+          print(f"Generated Web Flasher site for v{version} ({commit}) with {len(targets)} targets.")
+          PY
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

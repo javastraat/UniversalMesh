@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UniversalMesh v2 — GitHub Web Flasher (ESP Web Tools)</title>
+  <script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --card: #161b22;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --accent: #2f81f7;
+      --green: #2ea043;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: 24px 16px 64px;
+      line-height: 1.55;
+    }
+    .wrap { max-width: 780px; margin: 0 auto; }
+    .hero {
+      width: 100%;
+      border-radius: 12px;
+      border: 1px solid var(--border);
+      margin-bottom: 18px;
+      display: block;
+    }
+    h1 { font-size: 1.75rem; margin: 0 0 6px; }
+    h2 { font-size: 1.15rem; margin: 0 0 10px; }
+    .subtitle { color: var(--muted); margin: 0 0 18px; font-size: 0.96rem; }
+    .badge-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+    .badge {
+      font-size: 0.8rem;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #1f2937;
+      border: 1px solid var(--border);
+      color: #c9d1d9;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 18px;
+      margin-bottom: 16px;
+    }
+    label { display: block; font-size: 0.9rem; color: #c9d1d9; margin-bottom: 6px; font-weight: 600; }
+    select {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 0.96rem;
+    }
+    .info-box {
+      margin-top: 12px;
+      padding: 12px;
+      border-radius: 8px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      font-size: 0.88rem;
+      color: #c9d1d9;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 12px;
+      margin-top: 16px;
+    }
+    .btn {
+      display: inline-block;
+      padding: 10px 16px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #21262d;
+      color: var(--text);
+      text-decoration: none;
+      font-size: 0.9rem;
+      font-weight: 600;
+    }
+    .btn:hover { border-color: var(--accent); color: #fff; }
+    .btn-primary {
+      background: var(--green);
+      border-color: var(--green);
+      color: #fff;
+      cursor: pointer;
+    }
+    esp-web-install-button::part(button) {
+      background: var(--accent);
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 11px 20px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    ol, ul { padding-left: 20px; margin: 8px 0; }
+    li { margin-bottom: 6px; font-size: 0.92rem; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      background: var(--bg);
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 0.86em;
+    }
+    a { color: #58a6ff; }
+    .note {
+      border-left: 3px solid var(--accent);
+      padding-left: 12px;
+      color: var(--muted);
+      font-size: 0.88rem;
+      margin-top: 10px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <img class="hero" src="images/universalmesh_v2_hero.jpg" alt="UniversalMesh LoRaEx Neighborhood Mesh">
+    <h1>UniversalMesh v2 — Web Flasher</h1>
+    <p class="subtitle">Flash UniversalMesh-LoRaEx Wijk Gateways, Coordinators, Web Chat Clients, and Sensors directly from Chrome or Edge over USB — no PlatformIO install required.</p>
+
+    <div class="badge-row">
+      <span class="badge" id="verBadge">Version: loading...</span>
+      <span class="badge" id="shaBadge">Build: latest</span>
+      <span class="badge">WebSerial (Chrome / Edge)</span>
+      <span class="badge">Built-in HTTP OTA</span>
+    </div>
+
+    <div class="card">
+      <h2>1. Choose Your Hardware &amp; Role</h2>
+      <label for="boardSel">Target Firmware</label>
+      <select id="boardSel"></select>
+      <div class="info-box" id="boardInfo"></div>
+
+      <div class="actions">
+        <esp-web-install-button id="installBtn" manifest="manifests/heltec_v3_wtw_433_ham.json">
+          <button slot="activate" class="btn btn-primary">Install via USB (WebSerial)</button>
+          <span slot="unsupported" style="color:#f85149;font-size:.9rem">Your browser does not support WebSerial. Please open this page in Chrome or Microsoft Edge on desktop.</span>
+          <span slot="not-allowed" style="color:#f85149;font-size:.9rem">WebSerial requires HTTPS (GitHub Pages) or localhost.</span>
+        </esp-web-install-button>
+
+        <a class="btn" id="otaDl" href="firmware/heltec_v3_wtw_433_ham/firmware.bin" download>Download OTA (.bin)</a>
+        <a class="btn" id="facDl" href="firmware/heltec_v3_wtw_433_ham/firmware.factory.bin" download>Download Factory (.bin)</a>
+      </div>
+      <div class="note">
+        <strong>Updating an already-flashed node?</strong> You don't need USB — download <code>firmware.bin</code> above and upload it wirelessly in the node's <strong>Config tab (<code>/config</code>) &rarr; Firmware Update (OTA)</strong> (or via <code>curl -u admin:admin -F firmware=@firmware.bin http://&lt;node-ip&gt;/ota</code>).
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>2. First-Boot Provisioning (Zero Code)</h2>
+      <ol>
+        <li>After flashing via USB, the device boots with no Wi-Fi configured and opens a setup Wi-Fi Access Point named <code>UniversalMesh-XXXX</code> (for 60 seconds, or hold <code>BOOT</code>/<code>PRG</code> for 3s at boot anytime).</li>
+        <li>Connect to <code>UniversalMesh-XXXX</code> and open <code>http://192.168.4.1/</code> (HTTP Basic Auth default: <code>admin</code> / <code>admin</code>).</li>
+        <li>Enter your <strong>Wi-Fi SSID &amp; Password</strong>, friendly <strong>Node/Wijk Name</strong>, <strong>Lat/Lon</strong>, <strong>HAM Callsign</strong> (for 433 MHz), and optional <strong>MQTT / Custom Channels</strong>.</li>
+        <li>Click <strong>Save Configuration to NVS</strong> and <strong>Reboot</strong>. Your node connects to LAN, serves its Web-UI on its LAN IP, and supports wireless OTA updates from then on!</li>
+      </ol>
+    </div>
+
+    <div class="card">
+      <h2>Links &amp; Documentation</h2>
+      <ul>
+        <li><a href="https://github.com/johestephan/UniversalMesh">GitHub Repository (johestephan/UniversalMesh)</a></li>
+        <li><a href="https://github.com/johestephan/UniversalMesh/blob/main/docs/USING_AS_LIBRARY.md">Using UniversalMesh as a Library in Other Projects (ESP32 Display Guide)</a></li>
+        <li><a href="https://github.com/johestephan/UniversalMesh/blob/main/RELEASENOTES.md">Release Notes</a></li>
+      </ul>
+    </div>
+  </div>
+
+  <script>
+    const TARGETS = [
+      {
+        env: "heltec_v3_wtw_433_ham",
+        label: "Heltec WiFi LoRa 32 V3 — 433 MHz HAM WTW Gateway (ESP32-S3, SX1262)",
+        chip: "ESP32-S3 (8 MB)",
+        radio: "433.775 MHz HAM (SX1262, SF9/BW125, Callsign plaintext) + ESP-NOW",
+        display: "OLED SSD1306 (SDA=17, SCL=18, RST=21, Vext=36), 60s timeout + PRG wake",
+        notes: "Dual 3.3 MB OTA slots, Companion protocol stub, 5 channels, 2-hop WTW routing."
+      },
+      {
+        env: "heltec_wtw_868",
+        label: "Heltec WiFi LoRa 32 V3 — 868 MHz ISM WTW Gateway (ESP32-S3, SX1262)",
+        chip: "ESP32-S3 (8 MB)",
+        radio: "868.100 MHz ISM (SX1262, lowsecc AES-128-CTR, 1% duty-cycle tracker) + ESP-NOW",
+        display: "OLED SSD1306 (SDA=17, SCL=18, RST=21, Vext=36), 60s timeout + PRG wake",
+        notes: "Dual 3.3 MB OTA slots, encrypted private channels + Channel 112 priority."
+      },
+      {
+        env: "ttgo_wtw_433_ham",
+        label: "TTGO / LilyGO LoRa32 V2.1 — 433 MHz HAM WTW Gateway (ESP32, SX1278)",
+        chip: "ESP32 (4 MB, dual 1.9 MB OTA)",
+        radio: "433.775 MHz HAM (SX1278, SCK=5/MISO=19/MOSI=27/NSS=18/RST=23/DIO0=26) + ESP-NOW",
+        display: "OLED SSD1306 (SDA=21, SCL=22), 60s timeout + BOOT wake",
+        notes: "Strict LoRa WTW routing, interoperable over 433.775 MHz with Heltec V3 SX1262."
+      },
+      {
+        env: "ttgo_wtw_868",
+        label: "LilyGO / TTGO LoRa32 V2.1-1.6 — 868 MHz ISM WTW Gateway (ESP32, SX1276)",
+        chip: "ESP32 / ESP32-PICO-D4 (4 MB, dual 1.9 MB OTA)",
+        radio: "868.100 MHz ISM (SX1276, lowsecc AES-128-CTR, 1% duty-cycle tracker) + ESP-NOW",
+        display: "OLED SSD1306 (SDA=21, SCL=22), 60s timeout + BOOT wake",
+        notes: "Encrypted 868 MHz Wijk-to-Wijk gateway interoperable with Heltec V3 868 MHz."
+      },
+      {
+        env: "heltec_wtw_433_ham",
+        label: "Heltec WiFi LoRa 32 V2 — 433 MHz HAM WTW Gateway (ESP32, SX1278)",
+        chip: "ESP32 (4 MB, dual 1.9 MB OTA)",
+        radio: "433.775 MHz HAM (SX1278, RST=14/DIO0=26/DIO1=35) + ESP-NOW",
+        display: "OLED SSD1306 (SDA=4, SCL=15, RST=16), 60s timeout + PRG wake",
+        notes: "Classic Heltec V2 433 MHz WTW Gateway."
+      },
+      {
+        env: "esp_client_c6",
+        label: "ESP32-C6 — Web Chat Client (Local Wijk Picker & Prefix Dialer)",
+        chip: "ESP32-C6 (4 MB, dual 1.9 MB OTA)",
+        radio: "2.4 GHz ESP-NOW + Wi-Fi Web-UI",
+        display: "None (browser UI)",
+        notes: "Scans local Wijks, registers to chosen Wijk, and prefix-dials remote Wijks via LoRa gateways."
+      },
+      {
+        env: "esp_client",
+        label: "Generic ESP32 — Web Chat Client (Local Wijk Picker & Prefix Dialer)",
+        chip: "ESP32 (4 MB, dual 1.9 MB OTA)",
+        radio: "2.4 GHz ESP-NOW + Wi-Fi Web-UI",
+        display: "None (browser UI)",
+        notes: "Works on standard ESP32 DevKit boards."
+      },
+      {
+        env: "esp_coordinator",
+        label: "Generic ESP32 — v2 Coordinator (ESP-NOW <-> MQTT Bridge + Web-UI)",
+        chip: "ESP32 (4 MB, dual 1.9 MB OTA)",
+        radio: "2.4 GHz ESP-NOW + Wi-Fi/MQTT",
+        display: "Auto-probes OLED SSD1306 or TTGO T-Display ST7789 TFT",
+        notes: "Local Wijk Coordinator with 5-channel MQTT bridging and Web-UI."
+      },
+      {
+        env: "esp_sensor",
+        label: "Generic ESP32 — v2 Deep-Sleep lowsecc Sensor Node",
+        chip: "ESP32 (4 MB, dual 1.9 MB OTA)",
+        radio: "2.4 GHz ESP-NOW (auto channel sweep + RTC cache)",
+        display: "None (low power)",
+        notes: "Hold BOOT 3s or leave NVS empty for 60s setup portal."
+      }
+    ];
+
+    const sel = document.getElementById("boardSel");
+    const info = document.getElementById("boardInfo");
+    const btn = document.getElementById("installBtn");
+    const otaDl = document.getElementById("otaDl");
+    const facDl = document.getElementById("facDl");
+
+    TARGETS.forEach(t => {
+      const opt = document.createElement("option");
+      opt.value = t.env;
+      opt.textContent = t.label;
+      sel.appendChild(opt);
+    });
+
+    function selectTarget(env) {
+      const t = TARGETS.find(x => x.env === env) || TARGETS[0];
+      btn.setAttribute("manifest", `manifests/${t.env}.json`);
+      otaDl.href = `firmware/${t.env}/firmware.bin`;
+      otaDl.download = `universalmesh-${t.env}-ota.bin`;
+      facDl.href = `firmware/${t.env}/firmware.factory.bin`;
+      facDl.download = `universalmesh-${t.env}-factory.bin`;
+      info.innerHTML =
+        `<b>Chip:</b> ${t.chip}<br>` +
+        `<b>Radio:</b> ${t.radio}<br>` +
+        `<b>Display:</b> ${t.display}<br>` +
+        `<b>Notes:</b> ${t.notes}`;
+    }
+
+    sel.addEventListener("change", () => selectTarget(sel.value));
+    selectTarget(TARGETS[0].env);
+
+    fetch("manifests/index.json")
+      .then(r => r.ok ? r.json() : null)
+      .then(meta => {
+        if (!meta) return;
+        document.getElementById("verBadge").textContent = `Version: ${meta.version}`;
+        document.getElementById("shaBadge").textContent = `Build: ${meta.commit} (${meta.builtAt})`;
+      })
+      .catch(() => {});
+  </script>
+</body>
+</html>

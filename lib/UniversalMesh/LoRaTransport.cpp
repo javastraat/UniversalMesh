@@ -6,6 +6,24 @@
 
 volatile bool LoRaTransport::_rxFlag = false;
 
+#if defined(UM_LORA_CHIP_LR1121)
+// LR1121 antenna switch on its own DIO5 / DIO6 (RadioLib pin ids, not ESP32 GPIOs). TX as in LilyGO's
+// LR1121 examples; the RX levels differ per board (UM_LR1121_RX_DIO5 / _DIO6, LoRaTransport.h).
+static const uint32_t kLr1121RfSwitchPins[] = {
+  RADIOLIB_LR11X0_DIO5, RADIOLIB_LR11X0_DIO6, RADIOLIB_NC, RADIOLIB_NC, RADIOLIB_NC
+};
+static const Module::RfSwitchMode_t kLr1121RfSwitchTable[] = {
+  { LR11x0::MODE_STBY,  { LOW,  LOW  } },
+  { LR11x0::MODE_RX,    { UM_LR1121_RX_DIO5, UM_LR1121_RX_DIO6 } },
+  { LR11x0::MODE_TX,    { LOW,  HIGH } },
+  { LR11x0::MODE_TX_HP, { LOW,  HIGH } },
+  { LR11x0::MODE_TX_HF, { LOW,  LOW  } },
+  { LR11x0::MODE_GNSS,  { LOW,  LOW  } },
+  { LR11x0::MODE_WIFI,  { LOW,  LOW  } },
+  END_OF_MODE_TABLE,
+};
+#endif
+
 void IRAM_ATTR LoRaTransport::onDioIsr() {
   _rxFlag = true;
 }
@@ -36,21 +54,64 @@ const char* LoRaTransport::name() const {
 
 bool LoRaTransport::begin() {
   _spi = &SPI;
+#if defined(UM_LORA_CHIP_LR1121)
+  // No CS pin here: RadioLib drives CS itself; hardware CS makes the LR1121 answer -707
+  _spi->begin(UM_LORA_PIN_SCK, UM_LORA_PIN_MISO, UM_LORA_PIN_MOSI, -1);
+#else
   _spi->begin(UM_LORA_PIN_SCK, UM_LORA_PIN_MISO, UM_LORA_PIN_MOSI, UM_LORA_PIN_NSS);
+#endif
 
 #if defined(UM_LORA_CHIP_SX1262)
   _module = new Module(UM_LORA_PIN_NSS, UM_LORA_PIN_DIO1, UM_LORA_PIN_RST, UM_LORA_PIN_BUSY, *_spi);
   _radio  = new SX1262(_module);
+#if defined(UM_LORA_PIN_PA_TX_EN)
+  int paTxPin = UM_LORA_PIN_PA_TX_EN;
+#endif
+#if defined(UM_LORA_PIN_PA_POWER) && defined(UM_LORA_PIN_PA_EN)
+  // External LoRa front end (Heltec V4: GC1109 or KCT8103L): power and enable it before the radio starts
+  pinMode(UM_LORA_PIN_PA_POWER, OUTPUT);
+  digitalWrite(UM_LORA_PIN_PA_POWER, HIGH);
+  delay(1);
+#if defined(UM_LORA_PIN_PA_TX_EN) && defined(UM_LORA_PIN_PA_TX_EN_ALT)
+  // Two front ends share this footprint. With the front end powered, the enable pin reads HIGH on a
+  // KCT8103L and LOW on a GC1109; the KCT8103L takes its TX switch on UM_LORA_PIN_PA_TX_EN_ALT.
+  pinMode(UM_LORA_PIN_PA_EN, INPUT);
+  delay(1);
+  bool altFrontEnd = digitalRead(UM_LORA_PIN_PA_EN) == HIGH;
+  if (altFrontEnd) paTxPin = UM_LORA_PIN_PA_TX_EN_ALT;
+  UM_DEBUG_PRINTF("[LORA] Front end: %s (TX switch GPIO %d)\n", altFrontEnd ? "KCT8103L" : "GC1109", paTxPin);
+#endif
+  pinMode(UM_LORA_PIN_PA_EN, OUTPUT);
+  digitalWrite(UM_LORA_PIN_PA_EN, HIGH);
+  delay(1);
+#endif
   int state = _radio->begin(UM_LORA_FREQ_MHZ, UM_LORA_BW_KHZ, UM_LORA_SF, UM_LORA_CR,
-                            0x12, UM_LORA_TX_POWER_DBM, 8, 1.6f, false);
+                            UM_LORA_SYNC_WORD, UM_LORA_TX_POWER_DBM, 8, 1.6f, false);
   if (state == RADIOLIB_ERR_NONE) {
+#if defined(UM_LORA_PIN_PA_TX_EN)
+    // Front end TX path: RadioLib sets this pin HIGH while transmitting, LOW while receiving
+    _radio->setRfSwitchPins(RADIOLIB_NC, paTxPin);
+#endif
     _radio->setDio1Action(onDioIsr);
+  }
+#elif defined(UM_LORA_CHIP_LR1121)
+  // UM_LORA_PIN_DIO1 = the LR1121 IRQ line
+  _module = new Module(UM_LORA_PIN_NSS, UM_LORA_PIN_DIO1, UM_LORA_PIN_RST, UM_LORA_PIN_BUSY, *_spi);
+  _radio  = new LR1121(_module);
+  _radio->reset();
+  delay(200);                       // let the chip finish booting before the first command
+  int state = _radio->begin(UM_LORA_FREQ_MHZ, UM_LORA_BW_KHZ, UM_LORA_SF, UM_LORA_CR,
+                            UM_LORA_SYNC_WORD, UM_LORA_TX_POWER_DBM, 8, UM_LORA_TCXO_VOLTAGE);
+  if (state == RADIOLIB_ERR_NONE) {
+    _radio->setRfSwitchTable(kLr1121RfSwitchPins, kLr1121RfSwitchTable);
+    _radio->setRegulatorDCDC();     // RadioLib leaves the LDO on; DC-DC uses less current
+    _radio->setIrqAction(onDioIsr);
   }
 #elif defined(UM_LORA_CHIP_SX1276)
   _module = new Module(UM_LORA_PIN_NSS, UM_LORA_PIN_DIO0, UM_LORA_PIN_RST, UM_LORA_PIN_DIO1, *_spi);
   _radio  = new SX1276(_module);
   int state = _radio->begin(UM_LORA_FREQ_MHZ, UM_LORA_BW_KHZ, UM_LORA_SF, UM_LORA_CR,
-                            0x12, UM_LORA_TX_POWER_DBM, 8, 0);
+                            UM_LORA_SYNC_WORD, UM_LORA_TX_POWER_DBM, 8, 0);
   if (state == RADIOLIB_ERR_NONE) {
     _radio->setDio0Action(onDioIsr, RISING);
   }
@@ -58,7 +119,7 @@ bool LoRaTransport::begin() {
   _module = new Module(UM_LORA_PIN_NSS, UM_LORA_PIN_DIO0, UM_LORA_PIN_RST, UM_LORA_PIN_DIO1, *_spi);
   _radio  = new SX1278(_module);
   int state = _radio->begin(UM_LORA_FREQ_MHZ, UM_LORA_BW_KHZ, UM_LORA_SF, UM_LORA_CR,
-                            0x12, UM_LORA_TX_POWER_DBM, 8, 0);
+                            UM_LORA_SYNC_WORD, UM_LORA_TX_POWER_DBM, 8, 0);
   if (state == RADIOLIB_ERR_NONE) {
     _radio->setDio0Action(onDioIsr, RISING);
   }
@@ -72,8 +133,8 @@ bool LoRaTransport::begin() {
 
   _initialized = startListening();
   if (_initialized) {
-    UM_DEBUG_PRINTF("[LORA] %s online @ %.3f MHz (SF%d BW%.1f)\n",
-                    name(), UM_LORA_FREQ_MHZ, UM_LORA_SF, UM_LORA_BW_KHZ);
+    UM_DEBUG_PRINTF("[LORA] %s online @ %.3f MHz (SF%d BW%.1f sync 0x%02X)\n",
+                    name(), UM_LORA_FREQ_MHZ, UM_LORA_SF, UM_LORA_BW_KHZ, UM_LORA_SYNC_WORD);
   }
   return _initialized;
 }

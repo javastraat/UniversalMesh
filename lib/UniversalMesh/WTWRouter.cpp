@@ -1,6 +1,14 @@
 #include "WTWRouter.h"
+#include "LoRaTransport.h"   // UM_LORA_SF / UM_LORA_BW_KHZ when the LoRa plugin is built
 #include <math.h>
 #include <string.h>
+
+// Duty-cycle estimates with the radio's real settings (the defaults are SF9 / 125 kHz)
+#if defined(UM_LORA_SF) && defined(UM_LORA_BW_KHZ)
+  #define UM_ROUTER_AIRTIME_MS(len) DutyCycleTracker::estimateAirtimeMs((len), UM_LORA_SF, UM_LORA_BW_KHZ)
+#else
+  #define UM_ROUTER_AIRTIME_MS(len) DutyCycleTracker::estimateAirtimeMs((len))
+#endif
 
 // ============================================================================
 // DutyCycleTracker
@@ -222,7 +230,7 @@ bool WTWRouter::routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool f
       _stats.droppedPolicy++;
       return false;
     }
-    uint32_t estAirtime = DutyCycleTracker::estimateAirtimeMs(umPacketV2WireSize(&outPkt));
+    uint32_t estAirtime = UM_ROUTER_AIRTIME_MS(umPacketV2WireSize(&outPkt));
     if (!_dutyTracker.canTransmit(nowMs, estAirtime, isEmergency)) {
       _stats.droppedDutyCycle++;
       return false;
@@ -331,7 +339,7 @@ bool WTWRouter::routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool r
         allowRelay = false;
       }
       if (!hamMode) {
-        uint32_t estAirtime = DutyCycleTracker::estimateAirtimeMs(umPacketV2WireSize(&pkt));
+        uint32_t estAirtime = UM_ROUTER_AIRTIME_MS(umPacketV2WireSize(&pkt));
         if (!_dutyTracker.canTransmit(nowMs, estAirtime, isEmergency)) {
           allowRelay = false;
         }

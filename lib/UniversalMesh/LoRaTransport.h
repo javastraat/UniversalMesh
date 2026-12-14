@@ -38,7 +38,7 @@
   #else
     // Default Heltec WiFi LoRa 32 V2 (SX1278 / SX1276)
     #ifndef UM_LORA_CHIP_SX1278
-      #if !defined(UM_LORA_CHIP_SX1262) && !defined(UM_LORA_CHIP_SX1276)
+      #if !defined(UM_LORA_CHIP_SX1262) && !defined(UM_LORA_CHIP_SX1276) && !defined(UM_LORA_CHIP_LR1121)
         #define UM_LORA_CHIP_SX1278
       #endif
     #endif
@@ -92,9 +92,33 @@
     #define UM_LORA_TX_POWER_DBM 14
   #endif
 
+  // LoRa sync word. 0x12 is RadioLib's "private" default, so existing networks keep working.
+  // A network that shares its channel or a neighbouring one with others (0x12 is also used by
+  // MeshCore, 0x34 by LoRaWAN, 0x2B by Meshtastic) can pick its own. Every node of one network
+  // must use the same value.
+  #ifndef UM_LORA_SYNC_WORD
+    #define UM_LORA_SYNC_WORD 0x12
+  #endif
+
+  // LR1121 only: TCXO voltage, passed to begin() (the calibration in begin() fails with -707 when it
+  // is wrong). 3.0 V for the LilyGO T-LR1121 module.
+  #ifndef UM_LORA_TCXO_VOLTAGE
+    #define UM_LORA_TCXO_VOLTAGE 3.0f
+  #endif
+
+  // LR1121 only: antenna switch levels (DIO5, DIO6) while receiving. Default HIGH/LOW, the table in
+  // LilyGO's LR1121 examples (T-ETH Elite shield, T3-S3, T-Beam Supreme), which transmit with
+  // LOW/HIGH. Override for a board whose switch is wired differently.
+  #ifndef UM_LR1121_RX_DIO5
+    #define UM_LR1121_RX_DIO5 HIGH
+  #endif
+  #ifndef UM_LR1121_RX_DIO6
+    #define UM_LR1121_RX_DIO6 LOW
+  #endif
+
 /**
  * @brief RadioLib-backed LoRa transport implementing ITransport for
- *        SX1262 (868 MHz ISM) and SX1278 (433 MHz HAM_MODE).
+ *        SX1262 / LR1121 (868 MHz ISM) and SX1278 (433 MHz HAM_MODE).
  */
 class LoRaTransport : public ITransport {
   public:
@@ -120,6 +144,8 @@ class LoRaTransport : public ITransport {
     Module*         _module;
 #if defined(UM_LORA_CHIP_SX1262)
     SX1262*         _radio;
+#elif defined(UM_LORA_CHIP_LR1121)
+    LR1121*         _radio;
 #elif defined(UM_LORA_CHIP_SX1276)
     SX1276*         _radio;
 #else

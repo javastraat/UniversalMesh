@@ -53,7 +53,7 @@ Just like dialing a telephone number:
   * Coordinators reply (`0x23`/`0x24`) with their identity + known 1–3 hop Wijk routes and track the last **25 active clients** with LRU eviction.
 
 * **Strict Wijk-to-Wijk LoRa Backbone (`LoRaEx` + `UM_STRICT_WTW_LORA=1`):**
-  * `RadioLib`-powered **SX1262** (868 MHz ISM with sliding 1-hour 1% `DutyCycleTracker`) and **SX1278** (433 MHz `HAM_MODE` @ 433.775 MHz SF9 BW125 with plaintext Callsign framing and strict private-channel block).
+  * `RadioLib`-powered **SX1262** / **LR1121** (868 MHz ISM with sliding 1-hour 1% `DutyCycleTracker`, `UM_LORA_DUTY_CYCLE_PERCENT`; own sync word with `UM_LORA_SYNC_WORD`) and **SX1278** (433 MHz `HAM_MODE` @ 433.775 MHz SF9 BW125 with plaintext Callsign framing and strict private-channel block).
   * Decoupled FreeRTOS task (`UM_LoRaEx`) with thread-safe priority queues and 3x ESP-NOW retry escalation.
 * **5-Channel `lowsecc` Architecture (SHA-256 + AES-128-CTR):**
   * **Slot 1 — Channel `1` (Default Public):** Open default public channel; the last received public message is displayed live on the Status page and OLED.
@@ -134,6 +134,12 @@ pio run -e ttgo_wtw_868 -t upload
 pio run -e heltec_wtw_868 -t upload
 pio run -e heltec_v3_wtw_433_ham -t upload
 pio run -e heltec_wtw_433_ham -t upload
+
+# LilyGO T-ETH Elite + LR1121 shield (868 MHz ISM, 869.556 MHz / 62.5 kHz / SF7, sync word 0x68, 10 % sub-band)
+pio run -e eth_elite_wtw_868_lr1121 -t upload
+
+# Heltec WiFi LoRa 32 V4 (SX1262 + GC1109 or KCT8103L front end, detected at boot; same 868 settings as above)
+pio run -e heltec_v4_wtw_868 -t upload
 
 # ESP32-C6 / ESP32 Web Chat Client (registers with local Wijk, prefix-dials remote Wijks)
 pio run -e esp_client_c6 -t upload

@@ -10,6 +10,16 @@
   #include <Wire.h>
   #include <SPI.h>
 
+// Display power saving: the display switches off after UM_DISPLAY_TIMEOUT_S seconds and a press on
+// UM_DISPLAY_BUTTON_PIN (the PRG / BOOT button) switches it on again for that time. It also wakes by
+// itself for a new 112 emergency and while the setup AP is active. 0 = always on.
+#ifndef UM_DISPLAY_TIMEOUT_S
+  #define UM_DISPLAY_TIMEOUT_S 60
+#endif
+#ifndef UM_DISPLAY_BUTTON_PIN
+  #define UM_DISPLAY_BUTTON_PIN UM_WEBCONFIG_BTN_PIN   // -1 = no button
+#endif
+
 enum UMDisplayType : uint8_t {
   UM_DISP_NONE = 0,
   UM_DISP_OLED_SSD1306 = 1,
@@ -51,6 +61,12 @@ class UMStatusDisplay {
     bool begin();
     void render(const UMDisplayState& state, bool force = false);
 
+    // Display power: render() handles the timeout and the button itself; wake() is for the sketch
+    // (for example on a received message).
+    void wake();
+    void setPower(bool on);
+    bool isOn() const { return _on; }
+
     UMDisplayType displayType() const { return _type; }
     const char* displayName() const;
 
@@ -61,6 +77,12 @@ class UMStatusDisplay {
     uint32_t      _lastRenderMs;
     uint32_t      _lastHash;
     uint8_t       _heartbeatPhase;
+    bool          _on;
+    uint32_t      _wakeMs;
+    bool          _btnWasDown;
+    uint32_t      _last112Count;
+
+    void handlePower(const UMDisplayState& state);
 
     // I2C OLED helpers
     bool probeOledBus(int sda, int scl, int rstPin, int vextPin = -1);

@@ -4,6 +4,7 @@
 
 #include "UMCrypto.h"
 #include <esp_wifi.h>
+#include <esp_system.h>
 #include <stdlib.h>
 
 UMWebConfig::UMWebConfig()
@@ -22,19 +23,32 @@ UMWebConfig::UMWebConfig()
     _clientDir(nullptr),
     _chatWriteIdx(0),
     _chatCount(0),
-    _nextChatId(1)
+    _nextChatId(1),
+    _authFailCount(0),
+    _authLockoutUntilMs(0)
 #if !defined(UM_NO_OTA)
     , _otaAuthOk(false),
+    _otaCsrfOk(false),
+    _otaLockedOut(false),
     _otaOk(false),
     _otaBytes(0)
 #endif
 {
   _apSsid[0] = '\0';
+  _csrfToken[0] = '\0';
   umMacSetZero(_localMac);
   memset(_chatLog, 0, sizeof(_chatLog));
 #if !defined(UM_NO_OTA)
   _otaError[0] = '\0';
 #endif
+}
+
+void UMWebConfig::initCsrfToken() {
+  if (_csrfToken[0] != '\0') return;
+  uint32_t r1 = esp_random();
+  uint32_t r2 = esp_random();
+  snprintf(_csrfToken, sizeof(_csrfToken), "%08lx%08lx",
+           (unsigned long)r1, (unsigned long)r2);
 }
 
 void UMWebConfig::addChatMessage(const char* channelId, const char* sender,
@@ -113,17 +127,85 @@ bool UMWebConfig::startIfNeeded(UMConfig& config, int btnPin, uint32_t holdMs) {
   return false;
 }
 
-bool UMWebConfig::requireAuth() {
+bool UMWebConfig::isAuthLockedOut() const {
+  if (_authLockoutUntilMs == 0) return false;
+  return (int32_t)(millis() - _authLockoutUntilMs) < 0;
+}
+
+bool UMWebConfig::checkAuthCredentials(bool recordFailure) {
+  if (isAuthLockedOut()) {
+    return false;
+  }
   const char* user = (_config && _config->data().webUser[0]) ? _config->data().webUser : UM_DEFAULT_WEB_USER;
   const char* pass = (_config && _config->data().webPass[0]) ? _config->data().webPass : UM_DEFAULT_WEB_PASS;
-  if (!_server.authenticate(user, pass)) {
+  if (_server.authenticate(user, pass)) {
+    _authFailCount = 0;
+    _authLockoutUntilMs = 0;
+    return true;
+  }
+  if (recordFailure && _server.header("Authorization").length() > 0) {
+    _authFailCount++;
+    if (_authFailCount >= 5) {
+      _authLockoutUntilMs = millis() + 30000UL;
+      _authFailCount = 0;
+      UM_DEBUG_PRINTLN("[WEBCONFIG] Auth lockout triggered (5 failed attempts -> 30s).");
+    }
+  }
+  return false;
+}
+
+bool UMWebConfig::requireAuth() {
+  if (isAuthLockedOut()) {
+    _server.sendHeader("Retry-After", "30");
+    _server.send(429, "text/plain", "Too many failed authentication attempts. Try again in 30 seconds.");
+    return false;
+  }
+  if (!checkAuthCredentials(true)) {
+    if (isAuthLockedOut()) {
+      _server.sendHeader("Retry-After", "30");
+      _server.send(429, "text/plain", "Too many failed authentication attempts. Try again in 30 seconds.");
+      return false;
+    }
     _server.requestAuthentication(BASIC_AUTH, "UniversalMesh Config", "Authentication required");
     return false;
   }
   return true;
 }
 
+bool UMWebConfig::checkCsrfToken() {
+  initCsrfToken();
+  // Custom header triggers CORS preflight in browsers, enabling CLI/curl automation safely
+  String cliHdr = _server.header("X-UM-CLI");
+  cliHdr.trim();
+  if (cliHdr == "1") {
+    return true;
+  }
+  String tok = _server.header("X-UM-CSRF");
+  if (tok.length() == 0 && _server.hasArg("csrf")) {
+    tok = _server.arg("csrf");
+  }
+  tok.trim();
+  if (tok.length() != 16) return false;
+  uint8_t diff = 0;
+  for (size_t i = 0; i < 16; i++) {
+    diff |= (uint8_t)(tok[i] ^ _csrfToken[i]);
+  }
+  return diff == 0;
+}
+
+bool UMWebConfig::requireCsrf() {
+  if (!checkCsrfToken()) {
+    _server.send(403, "text/plain", "Forbidden: invalid or missing CSRF token. Reload /config and try again.");
+    return false;
+  }
+  return true;
+}
+
 void UMWebConfig::registerRoutes() {
+  initCsrfToken();
+  static const char* kCollectedHeaders[] = {"Authorization", "X-UM-CSRF", "X-UM-CLI"};
+  _server.collectHeaders(kCollectedHeaders, 3);
+
   _server.on("/", HTTP_GET, [this]() {
     if (!_staMode) {
       handleConfigPage();
@@ -474,6 +556,7 @@ String UMWebConfig::buildStatusHtml() {
 }
 
 String UMWebConfig::buildConfigHtml(const char* statusMsg) {
+  initCsrfToken();
   const UMNodeConfig& cfg = _config->data();
   String html = buildHtmlHead("UniversalMesh v2 - Config", true);
   char macStr[18];
@@ -483,7 +566,15 @@ String UMWebConfig::buildConfigHtml(const char* statusMsg) {
     html += "<div class='msg'>" + htmlEscape(statusMsg) + "</div>";
   }
 
-  html += F("<form method='POST' action='/save'>");
+  bool isDefaultAdmin = (strcmp(cfg.webUser, UM_DEFAULT_WEB_USER) == 0 &&
+                         strcmp(cfg.webPass, UM_DEFAULT_WEB_PASS) == 0);
+  if (isDefaultAdmin) {
+    html += F("<div class='card' style='background:#2c1416;border-color:#f85149'>"
+              "<b style='color:#ff7b72'>Security Warning:</b> Default Web Config credentials "
+              "(<code>admin</code> / <code>admin</code>) are still active. Change the password below!</div>");
+  }
+
+  html += "<form method='POST' action='/save'><input type='hidden' name='csrf' value='" + String(_csrfToken) + "'>";
 
   // Node & Location Card
   html += F("<div class='card'><h2>Identity &amp; Location</h2>");
@@ -529,7 +620,14 @@ String UMWebConfig::buildConfigHtml(const char* statusMsg) {
     html += "<label>MQTT Endpoint (topic prefix or host:port/topic)<input type='text' name='c" + String(i) + "_mq' maxlength='63' value='" + htmlEscape(s.mqttEndpoint) + "'></label>";
     html += F("</div>");
   }
-  html += F("</div>");
+  html += F("<div style='padding:8px;margin-top:8px;border:1px solid #30363d;border-radius:4px;background:#0d1117'>"
+            "<b>Private Network Key (Custom Channels 2&ndash;4)</b>");
+  html += String(cfg.networkKey[0]
+                 ? "<div class='meta' style='color:#3fb950;margin:4px 0'>Status: Custom Network Key configured (isolates Custom Channels 2&ndash;4).</div>"
+                 : "<div class='meta' style='color:#f0883e;margin:4px 0'>Status: Using public default base key. Set a shared secret below for private Custom Channels 2&ndash;4. (Public Ch 1 &amp; 112 remain open by design.)</div>");
+  html += F("<label>New Network Key (blank = keep current, max 32 chars)<input type='password' name='networkKey' maxlength='32' value=''></label>"
+            "<label class='chk'><input type='checkbox' name='clearNetworkKey' value='1'> Clear custom Network Key (revert to default)</label>"
+            "</div></div>");
 
   // Wi-Fi & MQTT Network Override Card (enables zero-code Web-Flasher setup via Captive Portal)
   html += F("<div class='card'><h2>Wi-Fi &amp; MQTT (NVS Override — Optional)</h2><div class='grid2'>");
@@ -551,7 +649,9 @@ String UMWebConfig::buildConfigHtml(const char* statusMsg) {
   html += F("<div class='card'><h2>Web Config Protection (HTTP Basic Auth)</h2><div class='grid2'>");
   html += "<label>Username<input type='text' name='webUser' maxlength='23' value='" + htmlEscape(cfg.webUser) + "' required></label>";
   html += F("<label>New Password (blank = keep)<input type='password' name='webPass' maxlength='23' value=''></label>");
-  html += F("</div></div>");
+  html += F("</div><label class='chk'><input type='checkbox' name='lockStatusPage' value='1'");
+  if (cfg.lockStatusPage) html += " checked";
+  html += F("> Require Basic Auth for Status, Chat &amp; JSON API (<code>/</code>, <code>/status</code>, <code>/chat</code>)</label></div>");
 
   html += F("<button class='btn-p' type='submit'>Save Configuration to NVS</button></form>");
 
@@ -567,14 +667,16 @@ String UMWebConfig::buildConfigHtml(const char* statusMsg) {
             "<button type='button' id='otaBtn' class='btn-b' style='margin:0;white-space:nowrap' onclick='uploadOta()'>Upload .bin</button>"
             "</div>"
             "<progress id='otaProg' value='0' max='100' style='width:100%;margin-top:8px;display:none'></progress>"
-            "<div id='otaMsg' class='meta' style='margin-top:6px'>Select a compiled <code>firmware.bin</code> (not factory.bin) or upload via <code>curl -u admin:admin -F firmware=@firmware.bin http://&lt;ip&gt;/ota</code>.</div>"
+            "<div id='otaMsg' class='meta' style='margin-top:6px'>Select a compiled <code>firmware.bin</code> (not factory.bin) or upload via <code>curl -u &lt;user&gt;:&lt;pass&gt; -H \"X-UM-CLI: 1\" -F firmware=@firmware.bin http://&lt;ip&gt;/ota</code>.</div>"
             "<script>"
             "function uploadOta(){"
             "const f=document.getElementById('otaFile').files[0];"
             "if(!f){alert('Choose a .bin file first');return;}"
             "const p=document.getElementById('otaProg'),m=document.getElementById('otaMsg'),b=document.getElementById('otaBtn');"
             "p.style.display='block';p.value=0;b.disabled=true;m.textContent='Uploading '+f.name+' ('+Math.round(f.size/1024)+' KB)...';"
-            "const x=new XMLHttpRequest();x.open('POST','/ota',true);"
+            "const x=new XMLHttpRequest();x.open('POST','/ota',true);x.setRequestHeader('X-UM-CSRF','");
+  html += String(_csrfToken);
+  html += F("');"
             "x.upload.onprogress=e=>{if(e.lengthComputable){const pct=Math.round(e.loaded*100/e.total);p.value=pct;m.textContent='Flashing '+pct+'%...';}};"
             "x.onload=()=>{b.disabled=false;try{const r=JSON.parse(x.responseText);"
             "if(r.ok){p.value=100;m.innerHTML='<b style=\"color:#3fb950\">OTA complete! Rebooting... reloading in 10s.</b>';setTimeout(()=>location.href='/',10000);}"
@@ -585,14 +687,15 @@ String UMWebConfig::buildConfigHtml(const char* statusMsg) {
             "</script></div>");
 #endif
 
-  html += F("<div class='row' style='margin-top:8px'>"
-            "<form style='flex:1' method='POST' action='/reboot'><button class='btn-s' style='width:100%' type='submit'>Reboot</button></form>"
-            "<form style='flex:1' method='POST' action='/reset'><button class='btn-d' style='width:100%' type='submit'>Reset Defaults</button></form>"
-            "</div></body></html>");
+  html += "<div class='row' style='margin-top:8px'>"
+          "<form style='flex:1' method='POST' action='/reboot'><input type='hidden' name='csrf' value='" + String(_csrfToken) + "'><button class='btn-s' style='width:100%' type='submit'>Reboot</button></form>"
+          "<form style='flex:1' method='POST' action='/reset'><input type='hidden' name='csrf' value='" + String(_csrfToken) + "'><button class='btn-d' style='width:100%' type='submit'>Reset Defaults</button></form>"
+          "</div></body></html>";
   return html;
 }
 
 void UMWebConfig::handleStatusPage() {
+  if (_config && _config->data().lockStatusPage && !requireAuth()) return;
   _server.send(200, "text/html", buildStatusHtml());
 }
 
@@ -602,6 +705,7 @@ void UMWebConfig::handleConfigPage(const char* statusMsg) {
 }
 
 void UMWebConfig::handleStatusJson() {
+  if (_config && _config->data().lockStatusPage && !requireAuth()) return;
   const UMNodeConfig& cfg = _config->data();
   UMWebStatusSnapshot st = {};
   if (_statusProvider) _statusProvider(&st);
@@ -635,6 +739,8 @@ void UMWebConfig::handleStatusJson() {
   json += "\"lat\":" + String(cfg.latitude, 6) + ",";
   json += "\"lon\":" + String(cfg.longitude, 6) + ",";
   json += "\"ham112\":" + String(cfg.hamEmergency112Relay ? "true" : "false") + ",";
+  json += "\"hasNetworkKey\":" + String(cfg.networkKey[0] ? "true" : "false") + ",";
+  json += "\"lockStatusPage\":" + String(cfg.lockStatusPage ? "true" : "false") + ",";
   json += "\"wifiConnected\":" + String(st.wifiConnected ? "true" : "false") + ",";
   json += "\"ip\":\"" + (st.wifiConnected ? WiFi.localIP().toString() : String("")) + "\",";
   json += "\"wifiChannel\":" + String(st.wifiChannel) + ",";
@@ -718,6 +824,7 @@ void UMWebConfig::handleStatusJson() {
 }
 
 void UMWebConfig::handleChatGet() {
+  if (_config && _config->data().lockStatusPage && !requireAuth()) return;
   const UMNodeConfig& cfg = _config->data();
   char myMac[18];
   umMacToString(_localMac, myMac);
@@ -747,6 +854,7 @@ void UMWebConfig::handleChatGet() {
 }
 
 void UMWebConfig::handleChatPost() {
+  if (_config && _config->data().lockStatusPage && !requireAuth()) return;
   if (!_chatSendHandler) {
     _server.send(400, "application/json", "{\"ok\":false,\"error\":\"chat disabled\"}");
     return;
@@ -802,11 +910,13 @@ void UMWebConfig::handleChatPost() {
 }
 
 void UMWebConfig::handleDiscoverPost() {
+  if (_config && _config->data().lockStatusPage && !requireAuth()) return;
   bool ok = _discoverHandler ? _discoverHandler() : false;
   _server.send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
 void UMWebConfig::handleRegisterWijkPost() {
+  if (_config && _config->data().lockStatusPage && !requireAuth()) return;
   if (!_registerWijkHandler) {
     _server.send(400, "application/json", "{\"ok\":false,\"error\":\"unsupported\"}");
     return;
@@ -826,6 +936,7 @@ void UMWebConfig::handleRegisterWijkPost() {
 
 void UMWebConfig::handleSave() {
   if (!requireAuth()) return;
+  if (!requireCsrf()) return;
   if (!_config) {
     _server.send(500, "text/plain", "Config unavailable");
     return;
@@ -927,7 +1038,19 @@ void UMWebConfig::handleSave() {
     }
   }
 
-  // Admin credentials
+  // Admin credentials & security options
+  if (_server.hasArg("clearNetworkKey")) {
+    next.networkKey[0] = '\0';
+  } else if (_server.hasArg("networkKey")) {
+    String nk = _server.arg("networkKey");
+    nk.trim();
+    if (nk.length() > 0) {
+      strncpy(next.networkKey, nk.c_str(), sizeof(next.networkKey) - 1);
+      next.networkKey[sizeof(next.networkKey) - 1] = '\0';
+    }
+  }
+  next.lockStatusPage = _server.hasArg("lockStatusPage");
+
   if (_server.hasArg("webUser")) {
     String u = _server.arg("webUser");
     u.trim();
@@ -951,6 +1074,7 @@ void UMWebConfig::handleSave() {
 
 void UMWebConfig::handleReset() {
   if (!requireAuth()) return;
+  if (!requireCsrf()) return;
   if (_config) {
     _config->reset();
   }
@@ -959,6 +1083,7 @@ void UMWebConfig::handleReset() {
 
 void UMWebConfig::handleReboot() {
   if (!requireAuth()) return;
+  if (!requireCsrf()) return;
   _server.send(200, "text/html", "<html><body style='font-family:sans-serif;background:#0d1117;color:#eee'><h2>Rebooting...</h2></body></html>");
   delay(300);
   ESP.restart();
@@ -968,14 +1093,18 @@ void UMWebConfig::handleReboot() {
 void UMWebConfig::handleOtaUpload() {
   HTTPUpload& upload = _server.upload();
   if (upload.status == UPLOAD_FILE_START) {
-    const char* user = (_config && _config->data().webUser[0]) ? _config->data().webUser : UM_DEFAULT_WEB_USER;
-    const char* pass = (_config && _config->data().webPass[0]) ? _config->data().webPass : UM_DEFAULT_WEB_PASS;
-    _otaAuthOk = _server.authenticate(user, pass);
+    _otaLockedOut = isAuthLockedOut();
+    _otaAuthOk = !_otaLockedOut && checkAuthCredentials(true);
+    if (isAuthLockedOut()) {
+      _otaLockedOut = true;
+      _otaAuthOk = false;
+    }
+    _otaCsrfOk = _otaAuthOk && checkCsrfToken();
     _otaOk = false;
     _otaBytes = 0;
     _otaError[0] = '\0';
-    if (!_otaAuthOk) {
-      UM_DEBUG_PRINTLN("[OTA] Rejected unauthenticated upload attempt.");
+    if (!_otaAuthOk || !_otaCsrfOk) {
+      UM_DEBUG_PRINTLN("[OTA] Rejected unauthenticated or CSRF-invalid upload attempt.");
       return;
     }
     UM_DEBUG_PRINTF("[OTA] Start upload: %s (free sketch space=%lu bytes)\n",
@@ -986,7 +1115,7 @@ void UMWebConfig::handleOtaUpload() {
       UM_DEBUG_PRINTF("[OTA] Update.begin failed: %s\n", _otaError);
     }
   } else if (upload.status == UPLOAD_FILE_WRITE) {
-    if (!_otaAuthOk || _otaError[0] != '\0') return;
+    if (!_otaAuthOk || !_otaCsrfOk || _otaError[0] != '\0') return;
     size_t written = Update.write(upload.buf, upload.currentSize);
     if (written != upload.currentSize) {
       strncpy(_otaError, Update.errorString(), sizeof(_otaError) - 1);
@@ -996,7 +1125,7 @@ void UMWebConfig::handleOtaUpload() {
       _otaBytes += written;
     }
   } else if (upload.status == UPLOAD_FILE_END) {
-    if (!_otaAuthOk || _otaError[0] != '\0') return;
+    if (!_otaAuthOk || !_otaCsrfOk || _otaError[0] != '\0') return;
     if (Update.end(true)) {
       _otaOk = true;
       UM_DEBUG_PRINTF("[OTA] Success: %lu bytes written. Rebooting...\n", (unsigned long)_otaBytes);
@@ -1006,7 +1135,7 @@ void UMWebConfig::handleOtaUpload() {
       UM_DEBUG_PRINTF("[OTA] Update.end failed: %s\n", _otaError);
     }
   } else if (upload.status == UPLOAD_FILE_ABORTED) {
-    if (_otaAuthOk) {
+    if (_otaAuthOk && _otaCsrfOk) {
       Update.abort();
       strncpy(_otaError, "Upload aborted", sizeof(_otaError) - 1);
       _otaError[sizeof(_otaError) - 1] = '\0';
@@ -1016,8 +1145,17 @@ void UMWebConfig::handleOtaUpload() {
 }
 
 void UMWebConfig::handleOtaComplete() {
+  if (_otaLockedOut || isAuthLockedOut()) {
+    _server.sendHeader("Retry-After", "30");
+    _server.send(429, "application/json", "{\"ok\":false,\"error\":\"Too many failed auth attempts; retry in 30s\"}");
+    return;
+  }
   if (!_otaAuthOk) {
-    requireAuth();
+    _server.requestAuthentication(BASIC_AUTH, "UniversalMesh Config", "Authentication required");
+    return;
+  }
+  if (!_otaCsrfOk) {
+    _server.send(403, "application/json", "{\"ok\":false,\"error\":\"Invalid or missing CSRF/X-UM-CLI header\"}");
     return;
   }
   _server.sendHeader("Connection", "close");

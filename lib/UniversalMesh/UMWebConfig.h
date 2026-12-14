@@ -129,15 +129,25 @@ class UMWebConfig {
     size_t                 _chatWriteIdx;
     size_t                 _chatCount;
     uint32_t               _nextChatId;
+    char                   _csrfToken[17];
+    uint8_t                _authFailCount;
+    uint32_t               _authLockoutUntilMs;
 #if !defined(UM_NO_OTA)
     bool                   _otaAuthOk;
+    bool                   _otaCsrfOk;
+    bool                   _otaLockedOut;
     bool                   _otaOk;
     size_t                 _otaBytes;
     char                   _otaError[64];
 #endif
 
+    void initCsrfToken();
     void registerRoutes();
+    bool isAuthLockedOut() const;
+    bool checkAuthCredentials(bool recordFailure);
     bool requireAuth();
+    bool checkCsrfToken();
+    bool requireCsrf();
     void handleStatusPage();
     void handleConfigPage(const char* statusMsg = nullptr);
     void handleStatusJson();

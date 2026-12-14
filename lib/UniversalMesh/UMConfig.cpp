@@ -11,6 +11,7 @@ namespace {
 #if !defined(ESP32)
   bool gMockHasData = false;
   UMNodeConfig gMockCfg;
+  uint16_t gMockBootCount = 0;
 #endif
 
   void safeCopyStr(char* dst, size_t cap, const char* src) {
@@ -43,6 +44,8 @@ void UMConfig::loadDefaults(UMNodeConfig& cfg) {
   cfg.hamEmergency112Relay = (UM_DEFAULT_HAM_112_RELAY != 0);
   safeCopyStr(cfg.webUser, sizeof(cfg.webUser), UM_DEFAULT_WEB_USER);
   safeCopyStr(cfg.webPass, sizeof(cfg.webPass), UM_DEFAULT_WEB_PASS);
+  cfg.networkKey[0] = '\0';
+  cfg.lockStatusPage = false;
   cfg.wifiSsid[0]   = '\0';
   cfg.wifiPass[0]   = '\0';
   cfg.mqttBroker[0] = '\0';
@@ -89,6 +92,7 @@ void UMConfig::sanitize(UMNodeConfig& cfg) {
   cfg.callsign[sizeof(cfg.callsign) - 1] = '\0';
   cfg.webUser[sizeof(cfg.webUser) - 1] = '\0';
   cfg.webPass[sizeof(cfg.webPass) - 1] = '\0';
+  cfg.networkKey[sizeof(cfg.networkKey) - 1] = '\0';
   cfg.wifiSsid[sizeof(cfg.wifiSsid) - 1] = '\0';
   cfg.wifiPass[sizeof(cfg.wifiPass) - 1] = '\0';
   cfg.mqttBroker[sizeof(cfg.mqttBroker) - 1] = '\0';
@@ -190,6 +194,8 @@ bool UMConfig::load() {
   getStr("callsign", UM_DEFAULT_CALLSIGN, _cfg.callsign, sizeof(_cfg.callsign));
   getStr("wuser", UM_DEFAULT_WEB_USER, _cfg.webUser, sizeof(_cfg.webUser));
   getStr("wpass", UM_DEFAULT_WEB_PASS, _cfg.webPass, sizeof(_cfg.webPass));
+  getStr("netkey", "", _cfg.networkKey, sizeof(_cfg.networkKey));
+  _cfg.lockStatusPage = prefs.isKey("lockst") ? prefs.getBool("lockst", false) : false;
   getStr("wssid", "", _cfg.wifiSsid, sizeof(_cfg.wifiSsid));
   getStr("wpassw", "", _cfg.wifiPass, sizeof(_cfg.wifiPass));
   getStr("mqhost", "", _cfg.mqttBroker, sizeof(_cfg.mqttBroker));
@@ -258,6 +264,8 @@ bool UMConfig::save() {
   prefs.putString("callsign", _cfg.callsign);
   prefs.putString("wuser", _cfg.webUser);
   prefs.putString("wpass", _cfg.webPass);
+  prefs.putString("netkey", _cfg.networkKey);
+  prefs.putBool("lockst", _cfg.lockStatusPage);
   prefs.putString("wssid", _cfg.wifiSsid);
   prefs.putString("wpassw", _cfg.wifiPass);
   prefs.putString("mqhost", _cfg.mqttBroker);
@@ -316,9 +324,29 @@ bool UMConfig::hasStoredConfig() const {
   return _storedInNvs;
 }
 
+uint16_t UMConfig::incrementBootCount() {
+#if defined(ESP32)
+  Preferences prefs;
+  if (!prefs.begin("um_boot", false)) {
+    return 1;
+  }
+  uint16_t cnt = prefs.getUShort("cnt", 0);
+  cnt++;
+  if (cnt == 0) cnt = 1;
+  prefs.putUShort("cnt", cnt);
+  prefs.end();
+  return cnt;
+#else
+  gMockBootCount++;
+  if (gMockBootCount == 0) gMockBootCount = 1;
+  return gMockBootCount;
+#endif
+}
+
 #if !defined(ESP32)
 void UMConfig::clearMockStorage() {
   gMockHasData = false;
+  gMockBootCount = 0;
   memset(&gMockCfg, 0, sizeof(gMockCfg));
 }
 #endif

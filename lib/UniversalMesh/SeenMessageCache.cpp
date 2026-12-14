@@ -25,10 +25,19 @@ bool SeenMessageCache::isExpired(const Entry& e, uint32_t nowMs) const {
   return (uint32_t)(nowMs - e.timestampMs) >= _expiryMs;
 }
 
-bool SeenMessageCache::isSeen(uint32_t messageId, uint8_t payloadType, uint32_t nowMs) const {
+bool SeenMessageCache::macMatches(const uint8_t a[6], const uint8_t b[6]) {
+  static const uint8_t zero[6] = {0, 0, 0, 0, 0, 0};
+  const uint8_t* ma = a ? a : zero;
+  const uint8_t* mb = b ? b : zero;
+  return memcmp(ma, mb, 6) == 0;
+}
+
+bool SeenMessageCache::isSeen(uint32_t messageId, uint8_t payloadType,
+                              const uint8_t srcMac[6], uint32_t nowMs) const {
   for (size_t i = 0; i < CAPACITY; i++) {
     const Entry& e = _entries[i];
-    if (e.valid && e.messageId == messageId && e.payloadType == payloadType) {
+    if (e.valid && e.messageId == messageId &&
+        e.payloadType == payloadType && macMatches(e.srcMac, srcMac)) {
       if (!isExpired(e, nowMs)) {
         return true;
       }
@@ -37,12 +46,13 @@ bool SeenMessageCache::isSeen(uint32_t messageId, uint8_t payloadType, uint32_t 
   return false;
 }
 
-void SeenMessageCache::markSeen(uint32_t messageId, uint8_t payloadType, uint32_t nowMs) {
-  // Refresh timestamp if already present
+void SeenMessageCache::markSeen(uint32_t messageId, uint8_t payloadType,
+                                const uint8_t srcMac[6], uint32_t nowMs) {
   for (size_t i = 0; i < CAPACITY; i++) {
     if (_entries[i].valid &&
         _entries[i].messageId == messageId &&
-        _entries[i].payloadType == payloadType) {
+        _entries[i].payloadType == payloadType &&
+        macMatches(_entries[i].srcMac, srcMac)) {
       _entries[i].timestampMs = nowMs;
       return;
     }
@@ -51,7 +61,12 @@ void SeenMessageCache::markSeen(uint32_t messageId, uint8_t payloadType, uint32_
   _entries[_writeIdx].messageId   = messageId;
   _entries[_writeIdx].payloadType = payloadType;
   _entries[_writeIdx].timestampMs = nowMs;
-  _entries[_writeIdx].valid       = true;
+  if (srcMac) {
+    memcpy(_entries[_writeIdx].srcMac, srcMac, 6);
+  } else {
+    memset(_entries[_writeIdx].srcMac, 0, 6);
+  }
+  _entries[_writeIdx].valid = true;
 
   _writeIdx = (_writeIdx + 1) % CAPACITY;
   if (_count < CAPACITY) {
@@ -59,10 +74,23 @@ void SeenMessageCache::markSeen(uint32_t messageId, uint8_t payloadType, uint32_
   }
 }
 
-bool SeenMessageCache::checkAndMark(uint32_t messageId, uint8_t payloadType, uint32_t nowMs) {
-  if (isSeen(messageId, payloadType, nowMs)) {
+bool SeenMessageCache::checkAndMark(uint32_t messageId, uint8_t payloadType,
+                                    const uint8_t srcMac[6], uint32_t nowMs) {
+  if (isSeen(messageId, payloadType, srcMac, nowMs)) {
     return true;
   }
-  markSeen(messageId, payloadType, nowMs);
+  markSeen(messageId, payloadType, srcMac, nowMs);
   return false;
+}
+
+bool SeenMessageCache::isSeen(uint32_t messageId, uint8_t payloadType, uint32_t nowMs) const {
+  return isSeen(messageId, payloadType, nullptr, nowMs);
+}
+
+void SeenMessageCache::markSeen(uint32_t messageId, uint8_t payloadType, uint32_t nowMs) {
+  markSeen(messageId, payloadType, nullptr, nowMs);
+}
+
+bool SeenMessageCache::checkAndMark(uint32_t messageId, uint8_t payloadType, uint32_t nowMs) {
+  return checkAndMark(messageId, payloadType, nullptr, nowMs);
 }

@@ -15,6 +15,11 @@
 #include "WijkDirectory.h"
 #include "ClientDirectory.h"
 
+#if defined(ESP32)
+  #include <freertos/FreeRTOS.h>
+  #include <freertos/queue.h>
+#endif
+
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
   #include "LoRaTransport.h"
   #include "WTWRouter.h"
@@ -206,6 +211,20 @@ class UniversalMesh {
     bool                  _initialWijkDiscoveryDone;
     uint8_t               _meshKey[16];
     bool                  _meshKeySet;
+    uint16_t              _bootCount;
+    uint32_t              _msgSeq;
+    uint32_t              _relayWindowStartMs;
+    uint16_t              _relayCountInWindow;
+
+#if defined(ESP32)
+    struct UMEspNowRxFrame {
+      uint8_t  senderMac[6];
+      int16_t  rssi;
+      uint16_t len;
+      uint8_t  data[256];
+    };
+    QueueHandle_t         _rxQueue;
+#endif
 
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
     LoRaTransport         _loraTransport;
@@ -215,6 +234,9 @@ class UniversalMesh {
 #endif
 
     static void transportRecvWrapper(const uint8_t* data, size_t len, const uint8_t* senderMac, int16_t rssi, void* ctx);
+#if defined(ESP32)
+    void drainRxQueue();
+#endif
     void handleTransportReceive(const uint8_t* mac, const uint8_t* data, size_t len, int16_t rssi);
     void handleLegacyV1Receive(const uint8_t* mac, const uint8_t* data, size_t len);
     void handleV2Receive(const uint8_t* mac, const uint8_t* data, size_t len, int16_t rssi);

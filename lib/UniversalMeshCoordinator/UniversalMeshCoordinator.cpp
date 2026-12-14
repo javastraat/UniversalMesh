@@ -212,9 +212,9 @@ void UniversalMeshCoordinator::handleMeshV2Message(const MeshPacketV2* packet,
   if (!packet) return;
 
   char macStr[13];
-  sprintf(macStr, "%02X%02X%02X%02X%02X%02X",
-          packet->srcMac[0], packet->srcMac[1], packet->srcMac[2],
-          packet->srcMac[3], packet->srcMac[4], packet->srcMac[5]);
+  snprintf(macStr, sizeof(macStr), "%02X%02X%02X%02X%02X%02X",
+           packet->srcMac[0], packet->srcMac[1], packet->srcMac[2],
+           packet->srcMac[3], packet->srcMac[4], packet->srcMac[5]);
 
   char safePayload[UM_MAX_PAYLOAD_SIZE + 1];
   size_t safeLen = (decryptedLen > UM_MAX_PAYLOAD_SIZE) ? UM_MAX_PAYLOAD_SIZE : decryptedLen;
@@ -268,15 +268,15 @@ void UniversalMeshCoordinator::handleMeshV2Message(const MeshPacketV2* packet,
 void UniversalMeshCoordinator::handleMeshMessage(MeshPacket* packet, uint8_t* senderMac) {
   (void)senderMac;
   char macStr[13];
-  sprintf(macStr, "%02X%02X%02X%02X%02X%02X",
-          packet->srcMac[0], packet->srcMac[1], packet->srcMac[2],
-          packet->srcMac[3], packet->srcMac[4], packet->srcMac[5]);
+  snprintf(macStr, sizeof(macStr), "%02X%02X%02X%02X%02X%02X",
+           packet->srcMac[0], packet->srcMac[1], packet->srcMac[2],
+           packet->srcMac[3], packet->srcMac[4], packet->srcMac[5]);
 
   if (packet->type == MESH_TYPE_DATA) {
     String topic = "mesh/telemetry/" + String(macStr) + "/" + String(packet->appId);
 
-    char safePayload[201];
-    uint8_t safeLen = packet->payloadLen > 200 ? 200 : packet->payloadLen;
+    char safePayload[UM_V1_MAX_PAYLOAD_SIZE + 1];
+    uint8_t safeLen = packet->payloadLen > UM_V1_MAX_PAYLOAD_SIZE ? UM_V1_MAX_PAYLOAD_SIZE : packet->payloadLen;
     memcpy(safePayload, packet->payload, safeLen);
     safePayload[safeLen] = '\0';
 

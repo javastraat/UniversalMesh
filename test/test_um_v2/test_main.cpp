@@ -65,11 +65,15 @@ static bool test_packet_v2_and_ham_framing() {
   ASSERT_TRUE(umParseMacString(macStr, parsed));
   ASSERT_TRUE(umMacEqual(parsed, MAC_WIJK1));
 
-  // Packet wire size budget: 42B header + 200B payload = 242B <= 250B ESP-NOW
-  // + 12B HAM header = 254B <= 255B LoRa FIFO
+  // Packet wire size budget: 52B header + 188B payload = 240B <= 250B ESP-NOW
+  // + 12B HAM header = 252B <= 255B LoRa FIFO
+  ASSERT_EQ(UM_V2_HEADER_SIZE, 52u);
+  ASSERT_EQ(UM_MAX_PAYLOAD_SIZE, 188u);
+  ASSERT_EQ(sizeof(MeshPacketV2), 240u);
   ASSERT_TRUE(sizeof(MeshPacketV2) <= 250);
   ASSERT_TRUE(sizeof(UMHamHeader) + sizeof(MeshPacketV2) <= 255);
   ASSERT_TRUE(sizeof(UMWijkBeaconExtPayload) <= UM_MAX_PAYLOAD_SIZE);
+  ASSERT_EQ(sizeof(MeshPacket), 220u);
 
   MeshPacketV2 pkt;
   umInitPacketV2(&pkt, 0xABCD, 0x12345678u, MAC_WIJK2, MAC_WIJK1, 3, UM_PAYLOAD_SENSOR_JSON, UM_FLAG_WTW_ROUTABLE, 4);
@@ -697,6 +701,167 @@ static bool test_distance_vector_2hop_and_next_hop_routing() {
   return true;
 }
 
+// ----------------------------------------------------------------------------
+// 11. HMAC-SHA256 RFC 4231 Vector, Encrypt-then-MAC Tamper Rejection & bootCount
+// ----------------------------------------------------------------------------
+static bool test_hmac_sha256_and_mic_tamper() {
+  // RFC 4231 Test Case 2: key = "Jefe", data = "what do ya want for nothing?"
+  const uint8_t key[]  = {'J','e','f','e'};
+  const uint8_t data[] = "what do ya want for nothing?";
+  const uint8_t expected[32] = {
+    0x5b,0xdc,0xc1,0x46,0xbf,0x60,0x75,0x4e,0x6a,0x04,0x24,0x26,0x08,0x95,0x75,0xc7,
+    0x5a,0x00,0x3f,0x08,0x9d,0x27,0x39,0x83,0x9d,0xec,0x58,0xb9,0x64,0xec,0x38,0x43
+  };
+  uint8_t macOut[32] = {0};
+  UMCrypto::hmacSha256(key, sizeof(key), data, sizeof(data) - 1, macOut);
+  ASSERT_EQ(memcmp(macOut, expected, 32), 0);
+
+  // Encrypt-then-MAC packet roundtrip
+  UMCryptoChannel ch = UMCrypto::createChannel("private-868", "salt-x", "NetSecret-2026");
+  ASSERT_TRUE(ch.valid);
+  ASSERT_TRUE(memcmp(ch.key, ch.authKey, 16) != 0); // Encryption & auth keys MUST be distinct
+
+  const char* msg = "868MHz Authenticated Payload";
+  MeshPacketV2 pkt;
+  umInitPacketV2(&pkt, ch.channelHash, 42u, MAC_WIJK1, MAC_WIJK2, 3,
+                 UM_PAYLOAD_CHAT_TEXT, UM_FLAG_WTW_ROUTABLE, 4, MAC_WIJK2, 7);
+  umMacCopy(pkt.srcMac, MAC_CLIENT);
+  umMacCopy(pkt.destMac, MAC_BCAST);
+  pkt.appId = 0x01;
+  ASSERT_TRUE(UMCrypto::encryptPacketPayload(ch, &pkt, reinterpret_cast<const uint8_t*>(msg), strlen(msg)));
+  ASSERT_TRUE(UMCrypto::verifyPacketMic(ch, &pkt));
+
+  uint8_t plain[UM_MAX_PAYLOAD_SIZE + 1];
+  size_t plainLen = 0;
+
+  // 1) Mutating routing fields (nextHopWijkMac, hops, ttl) MUST STILL PASS MIC (multi-hop relays!)
+  MeshPacketV2 relayed = pkt;
+  umMacCopy(relayed.nextHopWijkMac, MAC_BCAST);
+  umIncrementHopCount(&relayed);
+  relayed.ttl = 2;
+  ASSERT_TRUE(UMCrypto::verifyPacketMic(ch, &relayed));
+  ASSERT_TRUE(UMCrypto::decryptPacketPayload(ch, &relayed, plain, &plainLen));
+  ASSERT_EQ(plainLen, strlen(msg));
+  ASSERT_EQ(memcmp(plain, msg, strlen(msg)), 0);
+
+  // 2) Flipping 1 bit in ciphertext payload MUST be rejected!
+  MeshPacketV2 badPayload = pkt;
+  badPayload.payload[0] ^= 0x01;
+  ASSERT_TRUE(!UMCrypto::verifyPacketMic(ch, &badPayload));
+  ASSERT_TRUE(!UMCrypto::decryptPacketPayload(ch, &badPayload, plain, &plainLen));
+
+  // 3) Flipping 1 bit in immutable header fields MUST be rejected!
+  MeshPacketV2 badSrc = pkt;
+  badSrc.srcMac[5] ^= 0x01;
+  ASSERT_TRUE(!UMCrypto::verifyPacketMic(ch, &badSrc));
+
+  MeshPacketV2 badTargetWijk = pkt;
+  badTargetWijk.targetWijkMac[5] ^= 0x01;
+  ASSERT_TRUE(!UMCrypto::verifyPacketMic(ch, &badTargetWijk));
+
+  MeshPacketV2 badBoot = pkt;
+  badBoot.bootCount ^= 0x0001;
+  ASSERT_TRUE(!UMCrypto::verifyPacketMic(ch, &badBoot));
+
+  MeshPacketV2 badMic = pkt;
+  badMic.mic[7] ^= 0x80;
+  ASSERT_TRUE(!UMCrypto::verifyPacketMic(ch, &badMic));
+
+  // 4) Nonce freshness: different bootCount produces different ciphertext for identical messageId & plaintext
+  MeshPacketV2 pktBoot8;
+  umInitPacketV2(&pktBoot8, ch.channelHash, 42u, MAC_WIJK1, MAC_WIJK2, 3,
+                 UM_PAYLOAD_CHAT_TEXT, UM_FLAG_WTW_ROUTABLE, 4, MAC_WIJK2, 8);
+  umMacCopy(pktBoot8.srcMac, MAC_CLIENT);
+  umMacCopy(pktBoot8.destMac, MAC_BCAST);
+  pktBoot8.appId = 0x01;
+  ASSERT_TRUE(UMCrypto::encryptPacketPayload(ch, &pktBoot8, reinterpret_cast<const uint8_t*>(msg), strlen(msg)));
+  ASSERT_TRUE(memcmp(pkt.payload, pktBoot8.payload, strlen(msg)) != 0);
+  return true;
+}
+
+// ----------------------------------------------------------------------------
+// 12. Private Network Key Isolation, BootCount Persistence & LockStatusPage
+// ----------------------------------------------------------------------------
+static bool test_network_key_isolation_and_config_security() {
+  UMCryptoChannel chDefault = UMCrypto::createChannel("garden", "salt");
+  UMCryptoChannel chNetA    = UMCrypto::createChannel("garden", "salt", "SecretNetworkKey-Alpha");
+  UMCryptoChannel chNetB    = UMCrypto::createChannel("garden", "salt", "SecretNetworkKey-Beta");
+
+  ASSERT_TRUE(chDefault.channelHash != chNetA.channelHash);
+  ASSERT_TRUE(chNetA.channelHash != chNetB.channelHash);
+  ASSERT_TRUE(memcmp(chNetA.key, chNetB.key, 16) != 0);
+  ASSERT_TRUE(memcmp(chNetA.authKey, chNetB.authKey, 16) != 0);
+
+  // Verify UMConfig persists networkKey, lockStatusPage, and monotonic bootCount
+  UMConfig::clearMockStorage();
+  uint16_t b1 = UMConfig::incrementBootCount();
+  uint16_t b2 = UMConfig::incrementBootCount();
+  ASSERT_TRUE(b1 >= 1 && b2 == (uint16_t)(b1 + 1));
+
+  UMConfig cfg;
+  UMNodeConfig custom;
+  UMConfig::loadDefaults(custom);
+  strcpy(custom.networkKey, "MyPrivateMeshKey2026");
+  custom.lockStatusPage = true;
+  ASSERT_TRUE(cfg.save(custom));
+
+  UMConfig reloaded;
+  ASSERT_TRUE(reloaded.load());
+  ASSERT_EQ(strcmp(reloaded.data().networkKey, "MyPrivateMeshKey2026"), 0);
+  ASSERT_TRUE(reloaded.data().lockStatusPage);
+  ASSERT_TRUE(reloaded.reset());
+  return true;
+}
+
+// ----------------------------------------------------------------------------
+// 13. Per-Sender SeenMessageCache & Malformed/Boundary Packet Fuzzing
+// ----------------------------------------------------------------------------
+static bool test_seen_cache_srcmac_and_malformed_packets() {
+  // Default 10-minute expiry & 128-entry capacity keyed on (messageId, payloadType, srcMac)
+  SeenMessageCache cache;
+  ASSERT_EQ(SeenMessageCache::CAPACITY, 128u);
+
+  const uint8_t srcA[6] = {0xAA, 0x00, 0x00, 0x00, 0x00, 0x01};
+  const uint8_t srcB[6] = {0xAA, 0x00, 0x00, 0x00, 0x00, 0x02};
+
+  // Two distinct nodes using messageId=1 MUST NOT suppress each other!
+  ASSERT_TRUE(!cache.checkAndMark(1, UM_PAYLOAD_DATA, srcA, 1000));
+  ASSERT_TRUE(!cache.checkAndMark(1, UM_PAYLOAD_DATA, srcB, 1000));
+  ASSERT_TRUE(cache.checkAndMark(1, UM_PAYLOAD_DATA, srcA, 5000));
+  ASSERT_TRUE(cache.checkAndMark(1, UM_PAYLOAD_DATA, srcB, 5000));
+  // Still seen at 9m 59s, expired after 10m (600,000 ms)
+  ASSERT_TRUE(cache.isSeen(1, UM_PAYLOAD_DATA, srcA, 600999));
+  ASSERT_TRUE(!cache.isSeen(1, UM_PAYLOAD_DATA, srcA, 601001));
+
+  // Malformed / boundary packet checks
+  uint8_t tiny[4] = {0x20, 0x00, 0x00, 0x00};
+  ASSERT_TRUE(!umIsValidPacketV2(nullptr, 60));
+  ASSERT_TRUE(!umIsValidPacketV2(tiny, sizeof(tiny)));
+
+  MeshPacketV2 badLenPkt;
+  umInitPacketV2(&badLenPkt, 0x1234, 1, MAC_WIJK1, MAC_WIJK2, 3, UM_PAYLOAD_DATA);
+  badLenPkt.payloadLen = UM_MAX_PAYLOAD_SIZE + 1; // Out of bounds!
+  ASSERT_TRUE(!umIsValidPacketV2(reinterpret_cast<const uint8_t*>(&badLenPkt), sizeof(badLenPkt)));
+
+  // Truncated packet (payloadLen says 20, but only header bytes provided)
+  badLenPkt.payloadLen = 20;
+  ASSERT_TRUE(!umIsValidPacketV2(reinterpret_cast<const uint8_t*>(&badLenPkt), UM_V2_HEADER_SIZE));
+
+  // Oversized / truncated HAM frame decode must fail safely
+  MeshPacketV2 outPkt;
+  char cs[16];
+  ASSERT_TRUE(!umDecodeHamFrame(tiny, sizeof(tiny), cs, sizeof(cs), &outPkt));
+
+  // Verify decrypt fails cleanly on oversized payloadLen
+  UMCryptoChannel pub1 = UMCrypto::createPublic1Channel();
+  badLenPkt.payloadLen = UM_MAX_PAYLOAD_SIZE + 5;
+  uint8_t outBuf[UM_MAX_PAYLOAD_SIZE];
+  size_t outLen = 0;
+  ASSERT_TRUE(!UMCrypto::verifyPacketMic(pub1, &badLenPkt));
+  ASSERT_TRUE(!UMCrypto::decryptPacketPayload(pub1, &badLenPkt, outBuf, &outLen));
+  return true;
+}
+
 int main() {
   printf("=== UniversalMesh v%s Native Unit Tests ===\n", UM_VERSION);
 
@@ -710,6 +875,9 @@ int main() {
   RUN_TEST(test_public_channel_1_and_wijk_directory);
   RUN_TEST(test_client_directory_last_25);
   RUN_TEST(test_distance_vector_2hop_and_next_hop_routing);
+  RUN_TEST(test_hmac_sha256_and_mic_tamper);
+  RUN_TEST(test_network_key_isolation_and_config_security);
+  RUN_TEST(test_seen_cache_srcmac_and_malformed_packets);
 
   printf("\nResult: %d/%d tests passed.\n", gTestsRun - gTestsFailed, gTestsRun);
   return (gTestsFailed == 0) ? 0 : 1;

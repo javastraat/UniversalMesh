@@ -49,9 +49,11 @@
 #define UM_FLAG_ACK_REQ            0x08
 
 // --- LIMITS ---
-#define UM_MAX_PAYLOAD_SIZE   200
-#define UM_HAM_CALLSIGN_MAX   12
-#define UM_V2_HEADER_SIZE     (sizeof(MeshPacketV2) - UM_MAX_PAYLOAD_SIZE)
+#define UM_V1_MAX_PAYLOAD_SIZE 200
+#define UM_MAX_PAYLOAD_SIZE    188  // 52B v2 header + 188B payload = 240B (<=250B ESP-NOW; +12B HAM = 252B <=255B LoRa)
+#define UM_MIC_SIZE            8    // 64-bit truncated HMAC-SHA256 integrity tag
+#define UM_HAM_CALLSIGN_MAX    12
+#define UM_V2_HEADER_SIZE      (sizeof(MeshPacketV2) - UM_MAX_PAYLOAD_SIZE)
 
 // --- ROLES ---
 enum MeshRole {
@@ -123,7 +125,7 @@ inline bool umParseMacString(const char* str, uint8_t out[6]) {
   return false;
 }
 
-// --- V1 LEGACY PACKET (220 bytes) ---
+// --- V1 LEGACY PACKET (220 bytes, preserved for wire compatibility) ---
 struct __attribute__((packed)) MeshPacket {
   uint8_t  type;
   uint8_t  ttl;
@@ -132,31 +134,30 @@ struct __attribute__((packed)) MeshPacket {
   uint8_t  srcMac[6];
   uint8_t  appId;
   uint8_t  payloadLen;
-  uint8_t  payload[UM_MAX_PAYLOAD_SIZE];
+  uint8_t  payload[UM_V1_MAX_PAYLOAD_SIZE];
 };
 
-// --- V2 PACKET HEADER & WIRE FORMAT (42-byte header + up to 200-byte payload = 242 bytes) ---
-// Fits ESP-NOW (<=250B) and LoRa FIFO with 12B HAM Callsign header (254B <= 255B).
-// Telephone-style MAC prefix & next-hop routing:
-//   originWijkMac  = Home Coordinator MAC (00..00 if unregistered/local)
-//   targetWijkMac  = Final Destination Wijk MAC (00..00 = local Wijk only, FF..FF = all Wijks / 112)
-//   nextHopWijkMac = Designated next-hop Wijk MAC over LoRa (FF..FF = broadcast/unknown flood)
-//   srcMac         = Originating Client/Coordinator MAC
-//   destMac        = Target Client MAC (FF..FF = Coordinator / all in target Wijk)
+// --- V2 PACKET HEADER & WIRE FORMAT (52-byte header + up to 188-byte payload = 240 bytes) ---
+// Fits ESP-NOW (<=250B) and LoRa FIFO with 12B HAM Callsign header (252B <= 255B).
+// Authenticated via 8-byte truncated HMAC-SHA256 `mic` over immutable header fields + payload.
+// Mutable routing fields (`nextHopWijkMac`, `hops`, `ttl`) are excluded from `mic` so intermediate
+// 868 MHz Wijk gateways can forward hop-by-hop without re-encrypting private channels.
 struct __attribute__((packed)) MeshPacketV2 {
   uint8_t  versionFlags;      // Upper 4 bits: Version (2), Lower 4 bits: Flags
   uint16_t channelHash;       // 2-byte unencrypted hash for fast channel filtering
-  uint32_t messageId;         // 4-byte UUID for deduplication
+  uint16_t bootCount;         // 2-byte monotonic NVS boot counter (nonce hardening across reboots)
+  uint32_t messageId;         // 4-byte monotonic sequence ID for deduplication & nonce
   uint8_t  originWijkMac[6];  // 6-byte Origin Wijk Coordinator MAC
   uint8_t  targetWijkMac[6];  // 6-byte Final Destination Wijk prefix MAC
-  uint8_t  nextHopWijkMac[6]; // 6-byte Next-Hop Wijk MAC (FF..FF = flood/broadcast)
-  uint8_t  hops;              // Upper 4 bits: HopCount, Lower 4 bits: MaxHops
+  uint8_t  nextHopWijkMac[6]; // 6-byte Next-Hop Wijk MAC (FF..FF = flood/broadcast) [mutable]
+  uint8_t  hops;              // Upper 4 bits: HopCount, Lower 4 bits: MaxHops [mutable]
   uint8_t  payloadType;       // 1-byte payload type
-  uint8_t  ttl;               // 1-byte local ESP-NOW hop limit
+  uint8_t  ttl;               // 1-byte local ESP-NOW hop limit [mutable]
   uint8_t  srcMac[6];         // 6-byte source Client/Node MAC
   uint8_t  destMac[6];        // 6-byte destination Client MAC (FF..FF = broadcast/coordinator)
   uint8_t  appId;             // 1-byte application ID
-  uint8_t  payloadLen;        // 1-byte actual payload length (<= 200)
+  uint8_t  payloadLen;        // 1-byte actual payload length (<= 188)
+  uint8_t  mic[UM_MIC_SIZE];  // 8-byte truncated HMAC-SHA256 message integrity & auth tag
   uint8_t  payload[UM_MAX_PAYLOAD_SIZE];
 };
 
@@ -217,11 +218,13 @@ inline void umInitPacketV2(MeshPacketV2* pkt, uint16_t channelHash, uint32_t mes
                            const uint8_t originWijkMac[6], const uint8_t targetWijkMac[6],
                            uint8_t maxHops, uint8_t payloadType,
                            uint8_t flags = UM_FLAG_NONE, uint8_t ttl = 4,
-                           const uint8_t nextHopWijkMac[6] = nullptr) {
+                           const uint8_t nextHopWijkMac[6] = nullptr,
+                           uint16_t bootCount = 0) {
   if (!pkt) return;
   memset(pkt, 0, sizeof(MeshPacketV2));
   pkt->versionFlags = umMakeVersionFlags(UM_PROTOCOL_VERSION_V2, flags);
   pkt->channelHash  = channelHash;
+  pkt->bootCount    = bootCount;
   pkt->messageId    = messageId;
   umMacCopy(pkt->originWijkMac, originWijkMac);
   umMacCopy(pkt->targetWijkMac, targetWijkMac);

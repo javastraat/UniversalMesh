@@ -1,5 +1,33 @@
 # UniversalMesh Release Notes
 
+## v2.0.0-beta.3 — Security & Wire-Format Hardening (HMAC-SHA256 MIC, `bootCount`, `networkKey` & Web-UI CSRF/Lockout)
+
+> **Wire-Format Note:** `v2.0.0-beta.3` freezes the `MeshPacketV2` binary layout at **52-byte header + 188-byte max payload = 240 bytes** (`<= 250B` ESP-NOW; `+ 12B` HAM header = **252 bytes** `<= 255B` LoRa FIFO) to carry `bootCount` (2B) and an 8-byte truncated HMAC-SHA256 `mic[8]`. Upgrade all v2 nodes in a Wijk together; legacy v1 nodes (`MeshPacket` = 220B) remain unaffected.
+
+### Security & Stability Highlights
+* **Encrypt-then-MAC Message Integrity (`UMPacket.h`, `UMCrypto`):**
+  * Split SHA-256 channel derivation into a 128-bit encryption key (`key[16]`) and a distinct 128-bit authentication key (`authKey[16]`).
+  * Every `MeshPacketV2` now includes an **8-byte truncated HMAC-SHA256 MIC (`mic[8]`)** covering immutable header fields + payload while excluding mutable routing fields (`nextHopWijkMac`, `hops`, `ttl`) so multi-hop 868 MHz relays preserve end-to-end sender authenticity.
+  * Constant-time MIC verification rejects forged or corrupted packets **before** touching `SeenMessageCache`, routing directories, or relaying.
+* **Nonce Freshness Across Reboots (`UMConfig`, `UniversalMesh`):**
+  * Added an NVS-persisted monotonic `uint16_t bootCount` (incremented on every boot) + monotonic 32-bit `messageId` folded into the 16-byte AES-128-CTR nonce.
+* **Private Network Key for Custom Channels (`UMConfig`, `UMCrypto`, `UMWebConfig`):**
+  * Added NVS-persisted `networkKey` (configurable in `/config` or via `UM_DEFAULT_NETWORK_KEY`) to cryptographically isolate Custom Channels 2–4 from default public deployments. Public Channels `1` and `112` remain explicitly open-by-design.
+* **Replay, Flood & Concurrency Hardening (`SeenMessageCache`, `UniversalMesh`, `WTWRouter`):**
+  * Expanded `SeenMessageCache` to **128 entries** keyed on `(messageId, payloadType, srcMac[6])` with a **10-minute default expiry** (`UM_SEEN_CACHE_EXPIRY_MS`).
+  * Added a per-second token-bucket relay cap (`UM_RELAY_MAX_PER_SEC = 20`, bypassed for `112` emergencies).
+  * Moved ESP-NOW RX callback processing onto a dedicated FreeRTOS queue (`UM_ESPNOW_RX_QUEUE_DEPTH = 24`) drained in `UniversalMesh::update()`, eliminating cross-core/Wi-Fi-task race conditions under high-rate traffic (such as DMR).
+  * Fixed unaligned `UMWijkNeighborAdv` pointer casts using `memcpy` and replaced `sprintf` with `snprintf` in `UniversalMeshCoordinator`.
+* **Web-UI & OTA Hardening (`UMWebConfig`):**
+  * Added per-boot random CSRF token enforcement on `/save`, `/reset`, `/reboot`, and `/ota` (with `X-UM-CLI: 1` header support for `curl` automation).
+  * Added Basic Auth failure backoff (**5 failed attempts -> 30-second HTTP `429` lockout**).
+  * Added a prominent red warning banner in `/config` when default `admin`/`admin` credentials are active, removed hardcoded `admin:admin` from the OTA curl hint, and added an optional `lockStatusPage` toggle to protect `/`, `/status`, and `/chat` behind Basic Auth.
+* **Documentation & Tests:**
+  * Added [`SECURITY.md`](SECURITY.md) documenting the trust model (Public Ch 1/112 vs Private `networkKey`, 868 MHz ISM vs 433 MHz HAM) and vulnerability disclosure policy.
+  * Expanded native C++ test suite to **13/13 passing**, including RFC 4231 HMAC-SHA256 vector verification, payload/header tamper rejection, multi-hop relay survival, `bootCount` nonce uniqueness, `networkKey` isolation, per-`srcMac` deduplication, and malformed packet fuzz checks.
+
+---
+
 ## v2.0.0-beta.2 — Distance-Vector 2-Hop Routing, Next-Hop Forwarding & Explicit Client Wijk Registration
 
 ### Highlights

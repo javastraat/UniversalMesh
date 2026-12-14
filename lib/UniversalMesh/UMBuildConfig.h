@@ -13,7 +13,7 @@
 #endif
 
 // --- VERSION ---
-#define UM_VERSION "2.0.0-beta.2"
+#define UM_VERSION "2.0.0-beta.3"
 #define UM_VERSION_MAJOR 2
 #define UM_VERSION_MINOR 0
 #define UM_VERSION_PATCH 0
@@ -128,13 +128,25 @@
   #define UM_LOWSECC_BASE_KEY "UniversalMeshLowSeccV2"
 #endif
 
-// --- ROUTING / DISCOVERY / REGISTRATION / DUTY CYCLE DEFAULTS ---
+// --- ROUTING / DISCOVERY / REGISTRATION / SECURITY DEFAULTS ---
 #ifndef UM_ESPNOW_MAX_RETRIES
   #define UM_ESPNOW_MAX_RETRIES 3
 #endif
 
 #ifndef UM_SEEN_CACHE_SIZE
-  #define UM_SEEN_CACHE_SIZE 64
+  #define UM_SEEN_CACHE_SIZE 128
+#endif
+
+#ifndef UM_SEEN_CACHE_EXPIRY_MS
+  #define UM_SEEN_CACHE_EXPIRY_MS 600000UL  // 10-minute replay window
+#endif
+
+#ifndef UM_RELAY_MAX_PER_SEC
+  #define UM_RELAY_MAX_PER_SEC 20           // Token-bucket cap on normal ESP-NOW relays (112 bypasses)
+#endif
+
+#ifndef UM_ESPNOW_RX_QUEUE_DEPTH
+  #define UM_ESPNOW_RX_QUEUE_DEPTH 24       // Thread-safe Wi-Fi RX -> loop() queue depth
 #endif
 
 #ifndef UM_MAX_KNOWN_WIJKS

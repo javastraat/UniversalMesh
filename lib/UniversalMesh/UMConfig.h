@@ -38,6 +38,8 @@ struct UMNodeConfig {
   bool          hamEmergency112Relay; // Allow decrypted 112 relay on 433 MHz HAM band
   char          webUser[24];          // HTTP Basic Auth username (default "admin")
   char          webPass[24];          // HTTP Basic Auth password (default "admin")
+  char          networkKey[33];       // Per-network secret for Custom Channels 2..4 (NVS)
+  bool          lockStatusPage;       // Require Basic Auth on /, /status, /chat, /discover
   char          wifiSsid[33];         // Optional NVS Wi-Fi SSID (overrides secrets.h; enables Web-Flasher setup)
   char          wifiPass[65];         // Optional NVS Wi-Fi password
   char          mqttBroker[64];       // Optional NVS MQTT broker host/IP
@@ -60,6 +62,12 @@ class UMConfig {
     bool save(const UMNodeConfig& cfg);
     bool reset();
     bool hasStoredConfig() const;
+
+    /**
+     * @brief Atomically increment and persist a 16-bit boot counter in NVS
+     *        for AES-128-CTR nonce uniqueness across reboots.
+     */
+    static uint16_t incrementBootCount();
 
     UMNodeConfig& data() { return _cfg; }
     const UMNodeConfig& data() const { return _cfg; }

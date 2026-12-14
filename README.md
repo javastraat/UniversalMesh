@@ -11,7 +11,7 @@
 
 ![UniversalMesh v2.0.0-beta.1 LoRaEx Hero](docs/images/universalmesh_v2_hero.jpg)
 
-# UniversalMesh `v2.0.0-beta.2` — LoRaEx Edition
+# UniversalMesh `v2.0.0-beta.3` — LoRaEx Edition
 
 A lightweight, deterministic Layer-3 mesh networking protocol built on **ESP-NOW** and **LoRa (`LoRaEx`)** for ESP32 and ESP8266. UniversalMesh bridges local ultra-low-latency 2.4 GHz ESP-NOW neighborhood ("Wijk") meshes with MQTT brokers and long-range **strictly-LoRa Wijk-to-Wijk (`wtwgateway`) backbones**, featuring **MAC-based telephone-style prefix addressing**, **2-hop distance-vector next-hop routing**, **explicit client Wijk registration (last 25 active clients)**, **`lowsecc` 5-channel cryptographic isolation**, a high-priority **`112` Emergency Channel**, **5-minute Wijk Discovery with GPS coordinates**, and **433 MHz Amateur Radio (`HAM_MODE`)** compliance.
 
@@ -38,8 +38,13 @@ Just like dialing a telephone number:
 
 ---
 
-## 🚀 Key Features in `v2.0.0-beta.2`
+## 🚀 Key Features in `v2.0.0-beta.3`
 
+* **Hardened `lowsecc` Security & Frozen v2 Wire Format (`UMCrypto`, `UMConfig`, `SECURITY.md`):**
+  * **Encrypt-then-MAC (`HMAC-SHA256`):** Every `MeshPacketV2` carries an 8-byte truncated HMAC-SHA256 MIC (`mic[8]`) verified in constant time before deduplication or relaying, while keeping mutable routing fields (`nextHopWijkMac`, `hops`, `ttl`) outside the MAC so multi-hop 868 MHz LoRa relays preserve sender authenticity.
+  * **Nonce Freshness & Private `networkKey`:** NVS-persisted monotonic `bootCount` prevents CTR keystream reuse across reboots; a user-configurable `networkKey` cryptographically isolates Custom Channels 2–4 (while Public Ch `1` and `112` stay explicitly open-by-design — see [SECURITY.md](SECURITY.md)).
+  * **Flood, Replay & Concurrency Hardening:** 128-entry `(messageId, payloadType, srcMac)` deduplication cache (10-minute expiry), per-second non-emergency relay token bucket, and a FreeRTOS ESP-NOW RX queue eliminating Wi-Fi callback concurrency races.
+  * **Hardened Web-UI & OTA:** Per-boot CSRF tokens (`X-UM-CSRF` / `X-UM-CLI: 1`), 5-attempt Basic Auth lockout (`429`), default-password warning banner, and optional Basic Auth protection for `/`, `/status`, and `/chat`.
 * **Distance-Vector 2-Hop Routing (`WijkDirectory`, `WTWRouter`, `nextHopWijkMac`):**
   * Wijk Discovery beacons carry up to **6 neighbor advertisements (1-hop & 2-hop)** so every Wijk automatically learns direct 1-hop Wijks AND the next 2 hops (up to 3 hops total) with split-horizon loop prevention.
   * Every v2 packet carries a 6-byte `nextHopWijkMac`: known direct Wijks are delivered directly, multi-hop Wijks are forwarded hop-by-hop only by the designated next hop (saving 868 MHz 1% duty cycle and avoiding 433 MHz collisions), and unknown Wijks fall back to controlled flooding (`FF..FF`).
@@ -61,7 +66,7 @@ Just like dialing a telephone number:
   * Clients (`MESH_NODE`) send `UM_PAYLOAD_CLIENT_REG_REQ` (`0x23`) on boot and every 60 seconds; Coordinators reply with `UM_PAYLOAD_CLIENT_REG_ACK` (`0x24`) + known Wijk prefixes and keep an LRU table of the last 25 active clients.
 * **Zero-CDN Tabbed Web-UI with HTTP Basic Auth & Wireless HTTP OTA (`UMWebConfig`):**
   * **Tab 1 (`/` — Status & Chat):** Live radio/mesh/LoRa telemetry, Channel `1` last public message, Active Registered Clients table, Discovered Wijk Prefixes table, and a **Telephone-Style Prefix Chat Dialer** (select Channel, pick Wijk Prefix from discovered Wijks, optional Target Client MAC).
-  * **Tab 2 (`/config`, `/save`, `/reset`, `/reboot`, `/ota`):** Protected by **HTTP Basic Authentication** (default `admin` / `admin`), configuring Wi-Fi & MQTT NVS overrides (zero-code Captive Portal setup for Web-Flashed devices!), Node/Wijk Name, Latitude/Longitude, HAM Callsign, 433 MHz 112 Relay, Wi-Fi channel, Max LoRa Hops, all 5 channels, admin credentials, and **streaming HTTP OTA firmware updates** (browser progress bar or `curl -u admin:admin -F firmware=@firmware.bin http://<ip>/ota`).
+  * **Tab 2 (`/config`, `/save`, `/reset`, `/reboot`, `/ota`):** Protected by **HTTP Basic Authentication** (with 5-attempt lockout + CSRF token protection; change default `admin`/`admin` immediately!), configuring Private `networkKey`, optional Status/Chat auth lock, Wi-Fi & MQTT NVS overrides (zero-code Captive Portal setup for Web-Flashed devices!), Node/Wijk Name, Latitude/Longitude, HAM Callsign, 433 MHz 112 Relay, Wi-Fi channel, Max LoRa Hops, all 5 channels, admin credentials, and **streaming HTTP OTA firmware updates** (browser progress bar or `curl -u <user>:<pass> -H "X-UM-CLI: 1" -F firmware=@firmware.bin http://<ip>/ota`).
 * **Built-In Status Display (`UMStatusDisplay`):**
   * Zero-external-dependency auto-probing driver for **I2C SSD1306 OLED** (TTGO LoRa32 V2.1, T-Beam, Heltec V2/V3) and **SPI ST7789 TFT** (TTGO T-Display), showing live Wijk short MAC, active client count, IP, TX/RX/FWD counters, LoRa band, `112` alert banners, and automatic screen sleep (`UM_DISPLAY_TIMEOUT_S = 60`, wake on BOOT/PRG button or new `112`).
 * **Phase 5 Companion Protocol (`UM_PLUGIN_COMPANION`):**
@@ -71,15 +76,16 @@ Just like dialing a telephone number:
 
 ---
 
-## 📦 Packet Structure (`MeshPacketV2` — 42-Byte Header + 200-Byte Payload)
+## 📦 Packet Structure (`MeshPacketV2` — 52-Byte Header + 188-Byte Payload)
 
-Every v2 packet fits within both the 250-byte ESP-NOW limit (**242 bytes**) and the 255-byte LoRa FIFO including the 12-byte HAM callsign header (**254 bytes**):
+Every v2 packet fits within both the 250-byte ESP-NOW limit (**240 bytes**) and the 255-byte LoRa FIFO including the 12-byte HAM callsign header (**252 bytes**):
 
 | Field | Size (bytes) | Description |
 | :--- | :--- | :--- |
 | `versionFlags` | 1 | Upper 4 bits: Version (`2`). Lower 4 bits: Flags (`PRIORITY_EMERGENCY`, `WTW_ROUTABLE`, `UNENCRYPTED_HAM`, `ACK_REQ`). |
 | `channelHash` | 2 | Unencrypted 16-bit SHA-256 prefix hash for fast channel filtering. |
-| `messageId` | 4 | Random 32-bit UUID for deduplication (`SeenMessageCache`) & CTR nonce. |
+| `messageId` | 4 | Monotonic 32-bit sequence ID for deduplication (`SeenMessageCache`) & CTR nonce. |
+| `bootCount` | 2 | NVS-persisted monotonic boot counter for AES-128-CTR nonce uniqueness across reboots. |
 | `originWijkMac` | 6 | Originating Wijk Coordinator MAC (`00..00` if unregistered local client). |
 | `targetWijkMac` | 6 | Final Destination Wijk Prefix MAC (`00..00` = local Wijk only, `FF..FF` = all Wijks / `112`). |
 | `nextHopWijkMac` | 6 | Designated Next-Hop Wijk MAC over LoRa (`= targetWijkMac` for direct delivery, intermediate Wijk for 2–3 hops, `FF..FF` for flood/112). |
@@ -89,8 +95,9 @@ Every v2 packet fits within both the 250-byte ESP-NOW limit (**242 bytes**) and 
 | `srcMac` | 6 | Originating Client/Node hardware MAC. |
 | `destMac` | 6 | Destination Client MAC (`FF..FF` = Coordinator / all clients in target Wijk). |
 | `appId` | 1 | Application multiplexer (`0x01` Chat, `0x03` Telemetry, `0x10` Emergency). |
-| `payloadLen` | 1 | Actual payload byte length (`<= 200`). |
-| `payload` | 0–200 | AES-128-CTR ciphertext (or plaintext on 433 MHz `HAM_MODE` for Public Ch `1` / `112`). |
+| `payloadLen` | 1 | Actual payload byte length (`<= 188`). |
+| `mic` | 8 | Truncated 64-bit HMAC-SHA256 Message Integrity Code (Encrypt-then-MAC over immutable header + payload). |
+| `payload` | 0–188 | AES-128-CTR ciphertext (or plaintext on 433 MHz `HAM_MODE` for Public Ch `1` / `112`). |
 
 ---
 

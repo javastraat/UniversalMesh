@@ -117,7 +117,7 @@ bool WTWRouter::routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool f
     return false;
   }
 
-  if (_seenCache.checkAndMark(pkt.messageId, pkt.payloadType, nowMs)) {
+  if (_seenCache.isSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs)) {
     _stats.droppedLoopOrDup++;
     return false;
   }
@@ -172,7 +172,12 @@ bool WTWRouter::routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool f
     bool isPublic1 = (outPkt.channelHash == _public1.channelHash);
 
     if (alreadyUnencryptedHam) {
-      // Allowed: explicitly unencrypted amateur radio frame
+      // Allowed: explicitly unencrypted amateur radio frame (verify MIC if public/112)
+      const UMCryptoChannel* ch = isPublic1 ? &_public1 : (isEmergency ? &_emergency112 : nullptr);
+      if (ch && !UMCrypto::verifyPacketMic(*ch, &outPkt)) {
+        _stats.droppedPolicy++;
+        return false;
+      }
     } else if (isPublic1 && isRoutable) {
       uint8_t plain[UM_MAX_PAYLOAD_SIZE];
       size_t plainLen = 0;
@@ -183,6 +188,10 @@ bool WTWRouter::routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool f
       if (plainLen > 0) memcpy(outPkt.payload, plain, plainLen);
       outPkt.payloadLen = (uint8_t)plainLen;
       umSetFlag(&outPkt, UM_FLAG_UNENCRYPTED_HAM);
+      if (umMacIsZero(outPkt.originWijkMac)) {
+        umMacCopy(outPkt.originWijkMac, _localWijkMac);
+      }
+      UMCrypto::computePacketMic(_public1, &outPkt, outPkt.mic);
     } else if (isEmergency && _cfg.hamEmergency112Relay &&
                outPkt.channelHash == _emergency112.channelHash) {
       uint8_t plain[UM_MAX_PAYLOAD_SIZE];
@@ -194,14 +203,13 @@ bool WTWRouter::routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool f
       if (plainLen > 0) memcpy(outPkt.payload, plain, plainLen);
       outPkt.payloadLen = (uint8_t)plainLen;
       umSetFlag(&outPkt, UM_FLAG_UNENCRYPTED_HAM);
+      if (umMacIsZero(outPkt.originWijkMac)) {
+        umMacCopy(outPkt.originWijkMac, _localWijkMac);
+      }
+      UMCrypto::computePacketMic(_emergency112, &outPkt, outPkt.mic);
     } else {
       _stats.droppedPolicy++;
       return false;
-    }
-
-    // Safe to fill originWijkMac now that payload is plaintext
-    if (umMacIsZero(outPkt.originWijkMac)) {
-      umMacCopy(outPkt.originWijkMac, _localWijkMac);
     }
 
     if (_cfg.callsign[0] == '\0') {
@@ -221,6 +229,7 @@ bool WTWRouter::routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool f
     }
   }
 
+  _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs);
   umIncrementHopCount(&outPkt);
 
   if (!_loraTxQueue.push(outPkt, nowMs, false, hamMode)) {
@@ -244,7 +253,7 @@ bool WTWRouter::routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool r
     return false;
   }
 
-  if (_seenCache.checkAndMark(pkt.messageId, pkt.payloadType, nowMs)) {
+  if (_seenCache.isSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs)) {
     _stats.droppedLoopOrDup++;
     return false;
   }
@@ -256,6 +265,22 @@ bool WTWRouter::routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool r
 
   bool isEmergency = umHasFlag(&pkt, UM_FLAG_PRIORITY_EMERGENCY) ||
                      (pkt.channelHash == _emergency112.channelHash);
+
+  // Verify HAM plaintext MIC before marking seen or accepting/relaying
+  if (rxFromHam && umHasFlag(&pkt, UM_FLAG_UNENCRYPTED_HAM)) {
+    const UMCryptoChannel* hamCh = nullptr;
+    if (pkt.channelHash == _emergency112.channelHash || isEmergency) {
+      hamCh = &_emergency112;
+    } else if (pkt.channelHash == _public1.channelHash) {
+      hamCh = &_public1;
+    }
+    if (hamCh && !UMCrypto::verifyPacketMic(*hamCh, &pkt)) {
+      _stats.droppedPolicy++;
+      return false;
+    }
+  }
+
+  _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs);
   bool forMyWijk = isEmergency ||
                    umMacIsBroadcast(pkt.targetWijkMac) ||
                    umMacIsZero(pkt.targetWijkMac) ||

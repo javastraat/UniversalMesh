@@ -181,13 +181,13 @@ void UMCrypto::sha256(const uint8_t* data, size_t len, uint8_t outDigest[32]) {
 #endif
 }
 
-uint16_t UMCrypto::computeChannelHash(const char* channelName, const char* salt) {
+uint16_t UMCrypto::computeChannelHash(const char* channelName, const char* salt, const char* baseKey) {
   const char* ch = channelName ? channelName : "";
   const char* sl = salt ? salt : "";
   size_t chLen = strlen(ch);
   size_t slLen = strlen(sl);
 
-  uint8_t buf[128];
+  uint8_t buf[192];
   size_t pos = 0;
   auto appendBytes = [&](const char* s, size_t n) {
     for (size_t i = 0; i < n && pos < sizeof(buf); i++) {
@@ -197,6 +197,10 @@ uint16_t UMCrypto::computeChannelHash(const char* channelName, const char* salt)
   appendBytes(ch, chLen);
   appendBytes(":", 1);
   appendBytes(sl, slLen);
+  if (baseKey && baseKey[0] && strcmp(baseKey, UM_LOWSECC_BASE_KEY) != 0) {
+    appendBytes(":", 1);
+    appendBytes(baseKey, strlen(baseKey));
+  }
 
   uint8_t digest[32];
   sha256(buf, pos, digest);
@@ -204,10 +208,51 @@ uint16_t UMCrypto::computeChannelHash(const char* channelName, const char* salt)
   return (hash == 0) ? 0x0001 : hash;
 }
 
+void UMCrypto::hmacSha256(const uint8_t* key, size_t keyLen,
+                          const uint8_t* data, size_t dataLen,
+                          uint8_t outMac[32]) {
+  uint8_t kBlock[64];
+  memset(kBlock, 0, sizeof(kBlock));
+  if (key && keyLen > 0) {
+    if (keyLen > 64) {
+      sha256(key, keyLen, kBlock);
+    } else {
+      memcpy(kBlock, key, keyLen);
+    }
+  }
+
+  uint8_t innerPad[64];
+  uint8_t outerPad[64];
+  for (int i = 0; i < 64; i++) {
+    innerPad[i] = kBlock[i] ^ 0x36;
+    outerPad[i] = kBlock[i] ^ 0x5C;
+  }
+
+  uint8_t innerDigest[32];
+  if (dataLen <= 320) {
+    uint8_t buf[64 + 320];
+    memcpy(buf, innerPad, 64);
+    if (data && dataLen > 0) memcpy(buf + 64, data, dataLen);
+    sha256(buf, 64 + dataLen, innerDigest);
+  } else {
+    uint8_t* buf = new uint8_t[64 + dataLen];
+    memcpy(buf, innerPad, 64);
+    if (data && dataLen > 0) memcpy(buf + 64, data, dataLen);
+    sha256(buf, 64 + dataLen, innerDigest);
+    delete[] buf;
+  }
+
+  uint8_t outerBuf[64 + 32];
+  memcpy(outerBuf, outerPad, 64);
+  memcpy(outerBuf + 64, innerDigest, 32);
+  sha256(outerBuf, sizeof(outerBuf), outMac);
+}
+
 bool UMCrypto::deriveChannelKey(const char* channelName, const char* salt,
-                                uint8_t outKey[16], const char* baseKey) {
+                                uint8_t outKey[16], const char* baseKey,
+                                uint8_t outAuthKey[16]) {
   if (!outKey) return false;
-  const char* bk = baseKey ? baseKey : UM_LOWSECC_BASE_KEY;
+  const char* bk = (baseKey && baseKey[0]) ? baseKey : UM_LOWSECC_BASE_KEY;
   const char* ch = channelName ? channelName : "";
   const char* sl = salt ? salt : "";
 
@@ -228,6 +273,9 @@ bool UMCrypto::deriveChannelKey(const char* channelName, const char* salt,
   uint8_t digest[32];
   sha256(buf, pos, digest);
   memcpy(outKey, digest, 16);
+  if (outAuthKey) {
+    memcpy(outAuthKey, digest + 16, 16);
+  }
   return true;
 }
 
@@ -257,8 +305,8 @@ UMCryptoChannel UMCrypto::createChannel(const char* channelName, const char* sal
   strncpy(ch.channelName, name, sizeof(ch.channelName) - 1);
   strncpy(ch.salt, usedSalt, sizeof(ch.salt) - 1);
   ch.isEmergency = isEmergencyChannelName(ch.channelName);
-  ch.channelHash = computeChannelHash(ch.channelName, ch.salt);
-  ch.valid = deriveChannelKey(ch.channelName, ch.salt, ch.key, baseKey);
+  ch.channelHash = computeChannelHash(ch.channelName, ch.salt, baseKey);
+  ch.valid = deriveChannelKey(ch.channelName, ch.salt, ch.key, baseKey, ch.authKey);
   return ch;
 }
 
@@ -273,17 +321,67 @@ UMCryptoChannel UMCrypto::createEmergency112Channel(const char* baseKey) {
 void UMCrypto::buildNonce(const MeshPacketV2* pkt, uint8_t outNonce[16]) {
   memset(outNonce, 0, 16);
   if (!pkt) return;
-  outNonce[0] = (uint8_t)(pkt->messageId & 0xFF);
-  outNonce[1] = (uint8_t)((pkt->messageId >> 8) & 0xFF);
-  outNonce[2] = (uint8_t)((pkt->messageId >> 16) & 0xFF);
-  outNonce[3] = (uint8_t)((pkt->messageId >> 24) & 0xFF);
-  memcpy(&outNonce[4], pkt->srcMac, 6);
-  outNonce[10] = (uint8_t)(pkt->channelHash & 0xFF);
-  outNonce[11] = (uint8_t)((pkt->channelHash >> 8) & 0xFF);
-  outNonce[12] = pkt->originWijkMac[3] ^ pkt->originWijkMac[0];
-  outNonce[13] = pkt->originWijkMac[4] ^ pkt->originWijkMac[1];
-  outNonce[14] = pkt->originWijkMac[5] ^ pkt->originWijkMac[2];
-  // byte 15 remains 0x00 as block counter (256 blocks = 4096 bytes >= 200B max payload)
+  // 16-byte CTR nonce: bootCount(2) || messageId(4) || srcMac(6) || channelHash(2) || ctr(2)
+  outNonce[0]  = (uint8_t)(pkt->bootCount & 0xFF);
+  outNonce[1]  = (uint8_t)((pkt->bootCount >> 8) & 0xFF);
+  outNonce[2]  = (uint8_t)(pkt->messageId & 0xFF);
+  outNonce[3]  = (uint8_t)((pkt->messageId >> 8) & 0xFF);
+  outNonce[4]  = (uint8_t)((pkt->messageId >> 16) & 0xFF);
+  outNonce[5]  = (uint8_t)((pkt->messageId >> 24) & 0xFF);
+  memcpy(&outNonce[6], pkt->srcMac, 6);
+  outNonce[12] = (uint8_t)(pkt->channelHash & 0xFF);
+  outNonce[13] = (uint8_t)((pkt->channelHash >> 8) & 0xFF);
+  // bytes 14..15 remain 0x00, 0x00 as 16-bit big-endian block counter
+}
+
+bool UMCrypto::computePacketMic(const UMCryptoChannel& channel, const MeshPacketV2* pkt,
+                                uint8_t outMic[UM_MIC_SIZE]) {
+  if (!channel.valid || !pkt || !outMic) return false;
+  if (pkt->payloadLen > UM_MAX_PAYLOAD_SIZE) return false;
+
+  // Authenticate ONLY immutable header fields + payload (mutable nextHopWijkMac, hops, ttl excluded)
+  uint8_t buf[36 + UM_MAX_PAYLOAD_SIZE];
+  size_t pos = 0;
+  buf[pos++] = pkt->versionFlags;
+  buf[pos++] = (uint8_t)(pkt->channelHash & 0xFF);
+  buf[pos++] = (uint8_t)((pkt->channelHash >> 8) & 0xFF);
+  buf[pos++] = (uint8_t)(pkt->bootCount & 0xFF);
+  buf[pos++] = (uint8_t)((pkt->bootCount >> 8) & 0xFF);
+  buf[pos++] = (uint8_t)(pkt->messageId & 0xFF);
+  buf[pos++] = (uint8_t)((pkt->messageId >> 8) & 0xFF);
+  buf[pos++] = (uint8_t)((pkt->messageId >> 16) & 0xFF);
+  buf[pos++] = (uint8_t)((pkt->messageId >> 24) & 0xFF);
+  memcpy(buf + pos, pkt->originWijkMac, 6); pos += 6;
+  memcpy(buf + pos, pkt->targetWijkMac, 6); pos += 6;
+  buf[pos++] = pkt->payloadType;
+  memcpy(buf + pos, pkt->srcMac, 6);        pos += 6;
+  memcpy(buf + pos, pkt->destMac, 6);       pos += 6;
+  buf[pos++] = pkt->appId;
+  buf[pos++] = pkt->payloadLen;
+  if (pkt->payloadLen > 0) {
+    memcpy(buf + pos, pkt->payload, pkt->payloadLen);
+    pos += pkt->payloadLen;
+  }
+
+  uint8_t fullMac[32];
+  hmacSha256(channel.authKey, sizeof(channel.authKey), buf, pos, fullMac);
+  memcpy(outMic, fullMac, UM_MIC_SIZE);
+  return true;
+}
+
+bool UMCrypto::verifyPacketMic(const UMCryptoChannel& channel, const MeshPacketV2* pkt) {
+  if (!channel.valid || !pkt) return false;
+  if (pkt->channelHash != channel.channelHash) return false;
+  if (pkt->payloadLen > UM_MAX_PAYLOAD_SIZE) return false;
+
+  uint8_t expected[UM_MIC_SIZE];
+  if (!computePacketMic(channel, pkt, expected)) return false;
+
+  uint8_t diff = 0;
+  for (size_t i = 0; i < UM_MIC_SIZE; i++) {
+    diff |= (uint8_t)(expected[i] ^ pkt->mic[i]);
+  }
+  return diff == 0;
 }
 
 bool UMCrypto::aes128CtrCrypt(const uint8_t key[16], const uint8_t nonceCounter[16],
@@ -380,16 +478,19 @@ bool UMCrypto::encryptPacketPayload(const UMCryptoChannel& channel, MeshPacketV2
   }
 
   pkt->payloadLen = (uint8_t)len;
-  if (len == 0 || !plaintext) return true;
-
-  if (umHasFlag(pkt, UM_FLAG_UNENCRYPTED_HAM)) {
-    memcpy(pkt->payload, plaintext, len);
-    return true;
+  if (len > 0 && plaintext) {
+    if (umHasFlag(pkt, UM_FLAG_UNENCRYPTED_HAM)) {
+      memcpy(pkt->payload, plaintext, len);
+    } else {
+      uint8_t nonce[16];
+      buildNonce(pkt, nonce);
+      if (!aes128CtrCrypt(channel.key, nonce, plaintext, len, pkt->payload)) {
+        return false;
+      }
+    }
   }
 
-  uint8_t nonce[16];
-  buildNonce(pkt, nonce);
-  return aes128CtrCrypt(channel.key, nonce, plaintext, len, pkt->payload);
+  return computePacketMic(channel, pkt, pkt->mic);
 }
 
 bool UMCrypto::decryptPacketPayload(const UMCryptoChannel& channel, const MeshPacketV2* pkt,
@@ -397,6 +498,10 @@ bool UMCrypto::decryptPacketPayload(const UMCryptoChannel& channel, const MeshPa
   if (!channel.valid || !pkt || !outPlaintext) return false;
   if (pkt->channelHash != channel.channelHash) return false;
   if (pkt->payloadLen > UM_MAX_PAYLOAD_SIZE) return false;
+
+  if (!verifyPacketMic(channel, pkt)) {
+    return false;
+  }
 
   size_t len = pkt->payloadLen;
   if (outLen) *outLen = len;

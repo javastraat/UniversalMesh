@@ -22,7 +22,14 @@ UniversalMesh::UniversalMesh()
     _lastClientRegMs(0),
     _lastTxDrainMs(0),
     _initialWijkDiscoveryDone(false),
-    _meshKeySet(false)
+    _meshKeySet(false),
+    _bootCount(1),
+    _msgSeq(0),
+    _relayWindowStartMs(0),
+    _relayCountInWindow(0)
+#if defined(ESP32)
+    , _rxQueue(nullptr)
+#endif
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
     , _loraActive(false)
 #endif
@@ -47,6 +54,14 @@ UniversalMesh::UniversalMesh()
 
 bool UniversalMesh::begin(uint8_t channel, MeshRole role) {
   _role = role;
+#if defined(ESP32)
+  if (!_rxQueue) {
+    _rxQueue = xQueueCreate(UM_ESPNOW_RX_QUEUE_DEPTH, sizeof(UMEspNowRxFrame));
+  }
+#endif
+  _bootCount = UMConfig::incrementBootCount();
+  _msgSeq = 0;
+
   _espNow.onReceive(transportRecvWrapper, this);
   if (!_espNow.begin(channel)) {
     return false;
@@ -152,9 +167,10 @@ void UniversalMesh::configureFromConfig(const UMNodeConfig& cfg) {
   _channels[0] = UMCrypto::createPublic1Channel();
   _channels[1] = UMCrypto::createEmergency112Channel();
 
+  const char* customBaseKey = cfg.networkKey[0] ? cfg.networkKey : UM_LOWSECC_BASE_KEY;
   for (int i = 2; i < UM_MAX_CHANNELS; i++) {
     if (cfg.channels[i].enabled && cfg.channels[i].channelId[0] != '\0') {
-      _channels[i] = UMCrypto::createChannel(cfg.channels[i].channelId, cfg.channels[i].salt);
+      _channels[i] = UMCrypto::createChannel(cfg.channels[i].channelId, cfg.channels[i].salt, customBaseKey);
     }
   }
 
@@ -193,14 +209,13 @@ const UMCryptoChannel& UniversalMesh::channelAt(int slot) const {
 }
 
 uint32_t UniversalMesh::nextMessageId() {
-#if defined(ESP8266)
-  return (uint32_t)os_random();
-#elif defined(ESP32)
-  uint32_t r = esp_random();
-  return (r == 0) ? 1 : r;
-#else
-  return 1;
-#endif
+  // Strictly monotonic per-boot sequence paired with NVS-persisted _bootCount (prevents CTR nonce reuse)
+  _msgSeq++;
+  if (_msgSeq == 0) {
+    _msgSeq = 1;
+    _bootCount = UMConfig::incrementBootCount();
+  }
+  return _msgSeq;
 }
 
 void UniversalMesh::recordPublicChannelMessage(const char* fromLabel, const uint8_t* payload, size_t len) {
@@ -248,7 +263,7 @@ bool UniversalMesh::send(uint8_t destMac[6], uint8_t type, uint8_t appId, const 
   p.appId = appId;
 
   if (payload != nullptr && len > 0) {
-    p.payloadLen = (len > UM_MAX_PAYLOAD_SIZE) ? UM_MAX_PAYLOAD_SIZE : len;
+    p.payloadLen = (len > UM_V1_MAX_PAYLOAD_SIZE) ? UM_V1_MAX_PAYLOAD_SIZE : len;
     if (encrypt && _meshKeySet) {
       uint8_t iv[16] = {0};
       memcpy(iv, &p.msgId, sizeof(p.msgId));
@@ -343,7 +358,7 @@ bool UniversalMesh::sendV2Dial(const char* channelId,
   MeshPacketV2 pkt;
   umInitPacketV2(&pkt, ch.channelHash, nextMessageId(),
                  _homeWijkMac, effectiveTargetWijk,
-                 _maxLoRaHops, payloadType, flags, ttl);
+                 _maxLoRaHops, payloadType, flags, ttl, nullptr, _bootCount);
   umMacCopy(pkt.srcMac, _myMac);
   umMacCopy(pkt.destMac, effectiveDestClient);
   pkt.appId = appId;
@@ -352,7 +367,7 @@ bool UniversalMesh::sendV2Dial(const char* channelId,
     return false;
   }
 
-  _seenCache.markSeen(pkt.messageId, pkt.payloadType, millis());
+  _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, millis());
 
   bool isControlPayload = (payloadType == UM_PAYLOAD_WIJK_DISCOVERY_REQ ||
                            payloadType == UM_PAYLOAD_WIJK_DISCOVERY_RESP ||
@@ -438,7 +453,7 @@ bool UniversalMesh::sendV2ToCoordinator(uint8_t appId, const uint8_t* payload, s
 
   MeshPacketV2 pkt;
   umInitPacketV2(&pkt, ch.channelHash, nextMessageId(),
-                 _homeWijkMac, targetWijk, _maxLoRaHops, payloadType, flags, 4);
+                 _homeWijkMac, targetWijk, _maxLoRaHops, payloadType, flags, 4, nullptr, _bootCount);
   umMacCopy(pkt.srcMac, _myMac);
   umMacCopy(pkt.destMac, (emergency112 || !_coordinatorFound) ? _broadcastMac : _coordinatorMac);
   pkt.appId = appId;
@@ -447,7 +462,7 @@ bool UniversalMesh::sendV2ToCoordinator(uint8_t appId, const uint8_t* payload, s
     return false;
   }
 
-  _seenCache.markSeen(pkt.messageId, pkt.payloadType, millis());
+  _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, millis());
   size_t wireLen = umPacketV2WireSize(&pkt);
 
   bool espNowOk = false;
@@ -678,7 +693,7 @@ void UniversalMesh::shareKnownWijksWithLocalClient(const uint8_t clientMac[6]) {
     MeshPacketV2 respPkt;
     umInitPacketV2(&respPkt, _channels[0].channelHash, nextMessageId(),
                    e->wijkMac, _myMac, _maxLoRaHops,
-                   UM_PAYLOAD_WIJK_DISCOVERY_RESP, UM_FLAG_NONE, 2, e->nextHopMac);
+                   UM_PAYLOAD_WIJK_DISCOVERY_RESP, UM_FLAG_NONE, 2, e->nextHopMac, _bootCount);
     respPkt.hops = umMakeHops(b.hops, _maxLoRaHops);
     umMacCopy(respPkt.srcMac, _myMac);
     umMacCopy(respPkt.destMac, clientMac ? clientMac : _broadcastMac);
@@ -686,7 +701,7 @@ void UniversalMesh::shareKnownWijksWithLocalClient(const uint8_t clientMac[6]) {
 
     if (UMCrypto::encryptPacketPayload(_channels[0], &respPkt,
                                        reinterpret_cast<const uint8_t*>(&b), sizeof(b))) {
-      _seenCache.markSeen(respPkt.messageId, respPkt.payloadType, millis());
+      _seenCache.markSeen(respPkt.messageId, respPkt.payloadType, respPkt.srcMac, millis());
       _txQueue.push(respPkt, millis(), false, false);
     }
   }
@@ -729,16 +744,18 @@ void UniversalMesh::handleClientRegAck(const MeshPacketV2* pkt, const uint8_t* p
     size_t needed = sizeof(UMWijkBeaconPayload) + 1 + (size_t)nCount * sizeof(UMWijkNeighborAdv);
     if (len >= needed) {
       uint32_t now = millis();
-      const UMWijkNeighborAdv* ads = reinterpret_cast<const UMWijkNeighborAdv*>(payload + sizeof(UMWijkBeaconPayload) + 1);
+      const uint8_t* adBase = payload + sizeof(UMWijkBeaconPayload) + 1;
       for (uint8_t i = 0; i < nCount; i++) {
-        if (umMacIsZero(ads[i].wijkMac) || umMacIsBroadcast(ads[i].wijkMac)) continue;
-        if (umMacEqual(ads[i].wijkMac, _myMac) || umMacEqual(ads[i].wijkMac, _homeWijkMac)) continue;
-        uint8_t h = (ads[i].hops == 0) ? 1 : ads[i].hops;
+        UMWijkNeighborAdv adv;
+        memcpy(&adv, adBase + (size_t)i * sizeof(UMWijkNeighborAdv), sizeof(adv));
+        if (umMacIsZero(adv.wijkMac) || umMacIsBroadcast(adv.wijkMac)) continue;
+        if (umMacEqual(adv.wijkMac, _myMac) || umMacEqual(adv.wijkMac, _homeWijkMac)) continue;
+        uint8_t h = (adv.hops == 0) ? 1 : adv.hops;
         if (h <= UM_MAX_ROUTE_HOPS) {
           char safeName[13];
-          memcpy(safeName, ads[i].wijkName, 12);
+          memcpy(safeName, adv.wijkName, 12);
           safeName[12] = '\0';
-          _wijkDir.upsertIndirectRoute(ads[i].wijkMac, _homeWijkMac, h, safeName, now, rssi);
+          _wijkDir.upsertIndirectRoute(adv.wijkMac, _homeWijkMac, h, safeName, now, rssi);
         }
       }
     }
@@ -777,7 +794,7 @@ bool UniversalMesh::sendWijkBeacon(uint8_t payloadType) {
     MeshPacketV2 pkt;
     umInitPacketV2(&pkt, _channels[0].channelHash, nextMessageId(),
                    _myMac, _broadcastMac, _maxLoRaHops,
-                   payloadType, UM_FLAG_WTW_ROUTABLE, 4, _broadcastMac);
+                   payloadType, UM_FLAG_WTW_ROUTABLE, 4, _broadcastMac, _bootCount);
     umMacCopy(pkt.srcMac, _myMac);
     umMacCopy(pkt.destMac, _broadcastMac);
     pkt.appId = 0x00;
@@ -785,7 +802,7 @@ bool UniversalMesh::sendWijkBeacon(uint8_t payloadType) {
                                         reinterpret_cast<const uint8_t*>(&ext), wirePayloadLen)) {
       return false;
     }
-    _seenCache.markSeen(pkt.messageId, pkt.payloadType, millis());
+    _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, millis());
     return _loraTask.submitLocalPacket(pkt, true);
   }
 #endif
@@ -841,19 +858,21 @@ void UniversalMesh::handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uin
     if (nCount > UM_BEACON_MAX_NEIGHBORS) nCount = UM_BEACON_MAX_NEIGHBORS;
     size_t needed = sizeof(UMWijkBeaconPayload) + 1 + (size_t)nCount * sizeof(UMWijkNeighborAdv);
     if (len >= needed) {
-      const UMWijkNeighborAdv* ads = reinterpret_cast<const UMWijkNeighborAdv*>(payload + sizeof(UMWijkBeaconPayload) + 1);
+      const uint8_t* adBase = payload + sizeof(UMWijkBeaconPayload) + 1;
       for (uint8_t i = 0; i < nCount; i++) {
-        if (umMacIsZero(ads[i].wijkMac) || umMacIsBroadcast(ads[i].wijkMac)) continue;
+        UMWijkNeighborAdv adv;
+        memcpy(&adv, adBase + (size_t)i * sizeof(UMWijkNeighborAdv), sizeof(adv));
+        if (umMacIsZero(adv.wijkMac) || umMacIsBroadcast(adv.wijkMac)) continue;
         // Split-horizon: never install a route to ourselves or our home Wijk
-        if (umMacEqual(ads[i].wijkMac, _myMac)) continue;
-        if (!umMacIsZero(_homeWijkMac) && umMacEqual(ads[i].wijkMac, _homeWijkMac)) continue;
+        if (umMacEqual(adv.wijkMac, _myMac)) continue;
+        if (!umMacIsZero(_homeWijkMac) && umMacEqual(adv.wijkMac, _homeWijkMac)) continue;
 
-        uint8_t totalHops = (uint8_t)(beacon.hops + (ads[i].hops == 0 ? 1 : ads[i].hops));
+        uint8_t totalHops = (uint8_t)(beacon.hops + (adv.hops == 0 ? 1 : adv.hops));
         if (totalHops <= UM_MAX_ROUTE_HOPS) {
           char safeName[13];
-          memcpy(safeName, ads[i].wijkName, 12);
+          memcpy(safeName, adv.wijkName, 12);
           safeName[12] = '\0';
-          _wijkDir.upsertIndirectRoute(ads[i].wijkMac, viaMac, totalHops, safeName, now, rssi);
+          _wijkDir.upsertIndirectRoute(adv.wijkMac, viaMac, totalHops, safeName, now, rssi);
         }
       }
     }
@@ -985,6 +1004,9 @@ uint8_t UniversalMesh::findCoordinatorChannel(const char* nodeName) {
 
     unsigned long startWait = millis();
     while (millis() - startWait < 150) {
+#if defined(ESP32)
+      drainRxQueue();
+#endif
       if (_pongReceived) {
         UM_DEBUG_PRINTF("[MESH] PONG received on Channel %d!\n", ch);
         return ch;
@@ -1014,8 +1036,32 @@ bool UniversalMesh::isCoordinatorFound() {
 
 void UniversalMesh::transportRecvWrapper(const uint8_t* data, size_t len, const uint8_t* senderMac, int16_t rssi, void* ctx) {
   UniversalMesh* self = static_cast<UniversalMesh*>(ctx);
-  if (self) self->handleTransportReceive(senderMac, data, len, rssi);
+  if (!self || !data || len == 0) return;
+#if defined(ESP32)
+  if (self->_rxQueue) {
+    UMEspNowRxFrame frame;
+    if (senderMac) memcpy(frame.senderMac, senderMac, 6);
+    else memset(frame.senderMac, 0, 6);
+    frame.rssi = rssi;
+    frame.len = (len > sizeof(frame.data)) ? (uint16_t)sizeof(frame.data) : (uint16_t)len;
+    memcpy(frame.data, data, frame.len);
+    xQueueSend(self->_rxQueue, &frame, 0);
+    return;
+  }
+#endif
+  self->handleTransportReceive(senderMac, data, len, rssi);
 }
+
+#if defined(ESP32)
+void UniversalMesh::drainRxQueue() {
+  if (!_rxQueue) return;
+  UMEspNowRxFrame frame;
+  int budget = 8;
+  while (budget-- > 0 && xQueueReceive(_rxQueue, &frame, 0) == pdTRUE) {
+    handleTransportReceive(frame.senderMac, frame.data, frame.len, frame.rssi);
+  }
+}
+#endif
 
 void UniversalMesh::handleTransportReceive(const uint8_t* mac, const uint8_t* data, size_t len, int16_t rssi) {
   if (!data || len == 0) return;
@@ -1105,12 +1151,22 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
   }
 #endif
 
-  if (_seenCache.checkAndMark(pkt.messageId, pkt.payloadType, millis())) {
+  // Verify channel is known AND 8-byte HMAC-SHA256 MIC is authentic BEFORE touching seen-cache or relaying!
+  int chSlot = findChannelSlotByHash(pkt.channelHash);
+  if (chSlot < 0) {
+    return; // Unknown channel: never pollute seen-cache or amplify relays
+  }
+  if (!UMCrypto::verifyPacketMic(_channels[chSlot], &pkt)) {
+    UM_DEBUG_PRINTF("[SEC] Dropped forged/corrupt v2 packet (chHash=0x%04X)\n", (unsigned)pkt.channelHash);
+    return;
+  }
+
+  uint32_t nowMs = millis();
+  if (_seenCache.checkAndMark(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs)) {
     return;
   }
 
   _stats.rxPackets++;
-  int chSlot = findChannelSlotByHash(pkt.channelHash);
   bool isEmergency = umHasFlag(&pkt, UM_FLAG_PRIORITY_EMERGENCY) || (chSlot == 1);
   bool isPublic1   = (chSlot == 0);
 
@@ -1200,16 +1256,34 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
   }
 #endif
 
-  // Local ESP-NOW TTL relay (skip control handshakes & terminal unicasts)
+  // Local ESP-NOW TTL relay (skip control handshakes & terminal unicasts; token-bucket rate-limited, 112 bypasses)
   bool terminalUnicast = umMacEqual(pkt.destMac, _myMac) && !isEmergency;
   if (pkt.ttl > 0 && !terminalUnicast && !isControl) {
-    MeshPacketV2 relay = pkt;
-    relay.ttl--;
-    _txQueue.push(relay, millis(), false, umHasFlag(&relay, UM_FLAG_UNENCRYPTED_HAM));
+    bool allowRelay = isEmergency;
+    if (!allowRelay) {
+      if (nowMs - _relayWindowStartMs >= 1000UL) {
+        _relayWindowStartMs = nowMs;
+        _relayCountInWindow = 0;
+      }
+      if (_relayCountInWindow < UM_RELAY_MAX_PER_SEC) {
+        _relayCountInWindow++;
+        allowRelay = true;
+      }
+    }
+    if (allowRelay) {
+      MeshPacketV2 relay = pkt;
+      relay.ttl--;
+      _txQueue.push(relay, nowMs, false, umHasFlag(&relay, UM_FLAG_UNENCRYPTED_HAM));
+    }
   }
 }
 
 void UniversalMesh::update() {
+#if defined(ESP32)
+  // Process incoming ESP-NOW frames on the main loop task (thread-safe!)
+  drainRxQueue();
+#endif
+
   // Drain local priority TX queue (112 Emergency packets go immediately; normal frames paced by 20ms to prevent back-to-back ESP-NOW RX loss)
   PriorityPacketQueue::Item item;
   unsigned long nowDrain = millis();
@@ -1238,7 +1312,7 @@ void UniversalMesh::update() {
 
     PriorityPacketQueue::Item rxItem;
     while (_loraTask.pollMeshInjection(&rxItem)) {
-      _seenCache.markSeen(rxItem.packet.messageId, rxItem.packet.payloadType, millis());
+      _seenCache.markSeen(rxItem.packet.messageId, rxItem.packet.payloadType, rxItem.packet.srcMac, millis());
       _stats.rxPackets++;
       if (umHasFlag(&rxItem.packet, UM_FLAG_PRIORITY_EMERGENCY)) {
         _stats.emergency112++;

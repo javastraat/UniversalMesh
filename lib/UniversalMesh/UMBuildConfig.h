@@ -1,9 +1,13 @@
 #ifndef UM_BUILD_CONFIG_H
 #define UM_BUILD_CONFIG_H
 
-// Load user compile-time configuration if present (see include/config.example.h)
-#if defined(__has_include)
-  #if __has_include("config.h")
+// Load user compile-time configuration if present (see include/config.example.h).
+// Prefers library-specific "um_config.h" to avoid colliding with downstream projects' "config.h".
+// Define UM_NO_USER_CONFIG to disable auto-include entirely, or UM_NO_LEGACY_CONFIG_H to skip "config.h".
+#if !defined(UM_NO_USER_CONFIG) && defined(__has_include)
+  #if __has_include("um_config.h")
+    #include "um_config.h"
+  #elif !defined(UM_NO_LEGACY_CONFIG_H) && __has_include("config.h")
     #include "config.h"
   #endif
 #endif

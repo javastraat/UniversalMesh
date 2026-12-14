@@ -2,8 +2,11 @@
 #define UM_USER_CONFIG_H
 
 // ============================================================================
-// UniversalMesh v2.0.0-beta.1 — Compile-Time Node & Gateway Configuration
-// Copy this file to `include/config.h` and adjust values before flashing.
+// UniversalMesh v2.0.0 — Compile-Time Node & Gateway Configuration
+// Copy this file to `include/um_config.h` (recommended) or `include/config.h`
+// and adjust values before flashing.
+// Downstream firmware projects with their own `config.h` can define
+// `-D UM_NO_USER_CONFIG` (skip all auto-include) or `-D UM_NO_LEGACY_CONFIG_H`.
 // Values saved in NVS via the Config Tab take precedence until "Reset Defaults".
 // Note: Wijk ID = Coordinator hardware MAC; Client ID = Sensor/Client hardware MAC.
 // ============================================================================

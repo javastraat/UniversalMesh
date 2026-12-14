@@ -532,7 +532,7 @@ void UMStatusDisplay::handlePower(const UMDisplayState& state) {
     if (state.emergency112Count > _last112Count) wake();   // new 112 emergency
     _last112Count = state.emergency112Count;
   }
-  if (state.webConfigActive) _wakeMs = millis();             // setup AP: keep the SSID visible
+  if (state.webConfigActive) wake();                         // setup AP: keep the SSID visible
 #if UM_DISPLAY_TIMEOUT_S > 0
   if (_on && (millis() - _wakeMs >= (uint32_t)UM_DISPLAY_TIMEOUT_S * 1000UL)) setPower(false);
 #endif

@@ -155,7 +155,7 @@
         <a class="btn" id="facDl" href="firmware/heltec_v3_wtw_433_ham/firmware.factory.bin" download>Download Factory (.bin)</a>
       </div>
       <div class="note">
-        <strong>Updating an already-flashed node?</strong> You don't need USB — download <code>firmware.bin</code> above and upload it wirelessly in the node's <strong>Config tab (<code>/config</code>) &rarr; Firmware Update (OTA)</strong> (or via <code>curl -u admin:admin -F firmware=@firmware.bin http://&lt;node-ip&gt;/ota</code>).
+        <strong>Updating an already-flashed node?</strong> You don't need USB — download <code>firmware.bin</code> above and upload it wirelessly in the node's <strong>Config tab (<code>/config</code>) &rarr; Firmware Update (OTA)</strong> (or via <code>curl -u &lt;user&gt;:&lt;pass&gt; -H "X-UM-CLI: 1" -F firmware=@firmware.bin http://&lt;node-ip&gt;/ota</code>).
       </div>
     </div>
 
@@ -182,6 +182,22 @@
   <script>
     const TARGETS = [
       {
+        env: "heltec_v4_wtw_868",
+        label: "Heltec WiFi LoRa 32 V4 — 868 MHz ISM WTW Gateway (ESP32-S3, SX1262 + PA)",
+        chip: "ESP32-S3 (8 MB)",
+        radio: "869.556 MHz ISM (SX1262 + auto-detected GC1109/KCT8103L PA, SF7/BW62.5, sync 0x68, 10% duty cycle) + ESP-NOW",
+        display: "OLED SSD1306 (SDA=17, SCL=18, RST=21, Vext=36), 60s timeout + PRG wake",
+        notes: "Auto-detects GC1109 vs KCT8103L front end at boot; interoperable with all UniversalMesh 868 MHz gateways."
+      },
+      {
+        env: "eth_elite_wtw_868_lr1121",
+        label: "LilyGO T-ETH Elite + LR1121 Shield — 868 MHz ISM WTW Gateway (ESP32-S3, LR1121)",
+        chip: "ESP32-S3 (16 MB + PSRAM)",
+        radio: "869.556 MHz ISM (LR1121 22 dBm, SF7/BW62.5, sync 0x68, 10% duty cycle) + ESP-NOW",
+        display: "None (browser UI + BOOT button setup portal)",
+        notes: "Contributed by PD2EMC; interoperable with Heltec V3/V4 and LilyGO LoRa32 868 MHz gateways."
+      },
+      {
         env: "heltec_v3_wtw_433_ham",
         label: "Heltec WiFi LoRa 32 V3 — 433 MHz HAM WTW Gateway (ESP32-S3, SX1262)",
         chip: "ESP32-S3 (8 MB)",
@@ -193,9 +209,9 @@
         env: "heltec_wtw_868",
         label: "Heltec WiFi LoRa 32 V3 — 868 MHz ISM WTW Gateway (ESP32-S3, SX1262)",
         chip: "ESP32-S3 (8 MB)",
-        radio: "868.100 MHz ISM (SX1262, lowsecc AES-128-CTR, 1% duty-cycle tracker) + ESP-NOW",
+        radio: "869.556 MHz ISM (SX1262, SF7/BW62.5, sync 0x68, 10% duty cycle, lowsecc AES-128-CTR + HMAC) + ESP-NOW",
         display: "OLED SSD1306 (SDA=17, SCL=18, RST=21, Vext=36), 60s timeout + PRG wake",
-        notes: "Dual 3.3 MB OTA slots, encrypted private channels + Channel 112 priority."
+        notes: "Dual 3.3 MB OTA slots, encrypted private channels + Channel 112 priority; interoperable with V4, LR1121 & LilyGO 868."
       },
       {
         env: "ttgo_wtw_433_ham",
@@ -209,9 +225,9 @@
         env: "ttgo_wtw_868",
         label: "LilyGO / TTGO LoRa32 V2.1-1.6 — 868 MHz ISM WTW Gateway (ESP32, SX1276)",
         chip: "ESP32 / ESP32-PICO-D4 (4 MB, dual 1.9 MB OTA)",
-        radio: "868.100 MHz ISM (SX1276, lowsecc AES-128-CTR, 1% duty-cycle tracker) + ESP-NOW",
+        radio: "869.556 MHz ISM (SX1276, SF7/BW62.5, sync 0x68, 10% duty cycle, lowsecc AES-128-CTR + HMAC) + ESP-NOW",
         display: "OLED SSD1306 (SDA=21, SCL=22), 60s timeout + BOOT wake",
-        notes: "Encrypted 868 MHz Wijk-to-Wijk gateway interoperable with Heltec V3 868 MHz."
+        notes: "Encrypted 868 MHz Wijk-to-Wijk gateway interoperable with Heltec V3/V4 and T-ETH Elite LR1121."
       },
       {
         env: "heltec_wtw_433_ham",

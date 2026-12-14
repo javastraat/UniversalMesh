@@ -174,7 +174,11 @@
 #endif
 
 #ifndef UM_LORA_DUTY_CYCLE_PERCENT
-  #define UM_LORA_DUTY_CYCLE_PERCENT 1.0f
+  #if defined(UM_LORA_BAND_868)
+    #define UM_LORA_DUTY_CYCLE_PERCENT 10.0f // EU 869.4-869.65 MHz h1.6 sub-band (10%, 500 mW ERP)
+  #else
+    #define UM_LORA_DUTY_CYCLE_PERCENT 1.0f
+  #endif
 #endif
 
 #ifndef UM_WEBCONFIG_BTN_PIN

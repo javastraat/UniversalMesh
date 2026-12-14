@@ -46,6 +46,8 @@ jobs:
       - name: Build all Web Flasher & OTA firmware targets
         run: |
           ENVS=(
+            heltec_v4_wtw_868
+            eth_elite_wtw_868_lr1121
             heltec_v3_wtw_433_ham
             heltec_wtw_868
             ttgo_wtw_433_ham
@@ -85,15 +87,17 @@ jobs:
           built_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
           targets = [
-              ("heltec_v3_wtw_433_ham", "UniversalMesh Heltec V3 (433 MHz HAM)", "ESP32-S3"),
-              ("heltec_wtw_868",        "UniversalMesh Heltec V3 (868 MHz ISM)", "ESP32-S3"),
-              ("ttgo_wtw_433_ham",      "UniversalMesh TTGO LoRa32 (433 MHz HAM)", "ESP32"),
-              ("ttgo_wtw_868",          "UniversalMesh LilyGO LoRa32 (868 MHz ISM)", "ESP32"),
-              ("heltec_wtw_433_ham",    "UniversalMesh Heltec V2 (433 MHz HAM)", "ESP32"),
-              ("esp_client_c6",         "UniversalMesh ESP32-C6 Web Client", "ESP32-C6"),
-              ("esp_client",            "UniversalMesh ESP32 Web Client", "ESP32"),
-              ("esp_coordinator",       "UniversalMesh ESP32 v2 Coordinator", "ESP32"),
-              ("esp_sensor",            "UniversalMesh ESP32 v2 Sensor", "ESP32"),
+              ("heltec_v4_wtw_868",        "UniversalMesh Heltec V4 (868 MHz ISM)", "ESP32-S3"),
+              ("eth_elite_wtw_868_lr1121", "UniversalMesh T-ETH Elite LR1121 (868 MHz ISM)", "ESP32-S3"),
+              ("heltec_v3_wtw_433_ham",    "UniversalMesh Heltec V3 (433 MHz HAM)", "ESP32-S3"),
+              ("heltec_wtw_868",           "UniversalMesh Heltec V3 (868 MHz ISM)", "ESP32-S3"),
+              ("ttgo_wtw_433_ham",         "UniversalMesh TTGO LoRa32 (433 MHz HAM)", "ESP32"),
+              ("ttgo_wtw_868",             "UniversalMesh LilyGO LoRa32 (868 MHz ISM)", "ESP32"),
+              ("heltec_wtw_433_ham",       "UniversalMesh Heltec V2 (433 MHz HAM)", "ESP32"),
+              ("esp_client_c6",            "UniversalMesh ESP32-C6 Web Client", "ESP32-C6"),
+              ("esp_client",               "UniversalMesh ESP32 Web Client", "ESP32"),
+              ("esp_coordinator",          "UniversalMesh ESP32 v2 Coordinator", "ESP32"),
+              ("esp_sensor",               "UniversalMesh ESP32 v2 Sensor", "ESP32"),
           ]
 
           for env, title, chip in targets:

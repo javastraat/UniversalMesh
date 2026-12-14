@@ -53,7 +53,7 @@ Just like dialing a telephone number:
   * Coordinators reply (`0x23`/`0x24`) with their identity + known 1–3 hop Wijk routes and track the last **25 active clients** with LRU eviction.
 
 * **Strict Wijk-to-Wijk LoRa Backbone (`LoRaEx` + `UM_STRICT_WTW_LORA=1`):**
-  * `RadioLib`-powered **SX1262** / **LR1121** (868 MHz ISM with sliding 1-hour 1% `DutyCycleTracker`, `UM_LORA_DUTY_CYCLE_PERCENT`; own sync word with `UM_LORA_SYNC_WORD`) and **SX1278** (433 MHz `HAM_MODE` @ 433.775 MHz SF9 BW125 with plaintext Callsign framing and strict private-channel block).
+  * `RadioLib`-powered **SX1262** / **LR1121** / **SX1276** (868 MHz ISM unified default: `869.556 MHz / 62.5 kHz / SF7 / CR 4/5 / sync 0x68` in the EU 10% duty-cycle sub-band, configurable via `UM_LORA_*`) and **SX1278** (433 MHz `HAM_MODE` @ `433.775 MHz / 125 kHz / SF9 / sync 0x12` with plaintext Callsign framing and strict private-channel block).
   * Decoupled FreeRTOS task (`UM_LoRaEx`) with thread-safe priority queues and 3x ESP-NOW retry escalation.
 * **5-Channel `lowsecc` Architecture (SHA-256 + AES-128-CTR):**
   * **Slot 1 — Channel `1` (Default Public):** Open default public channel; the last received public message is displayed live on the Status page and OLED.

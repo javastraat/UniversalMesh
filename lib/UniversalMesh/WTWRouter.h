@@ -14,7 +14,7 @@
 class DutyCycleTracker {
   public:
     static const uint32_t WINDOW_MS = 3600000UL;
-    static const size_t   MAX_RECORDS = 64;
+    static const size_t   MAX_RECORDS = 256;
 
     explicit DutyCycleTracker(float limitPercent = UM_LORA_DUTY_CYCLE_PERCENT);
 

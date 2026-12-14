@@ -68,20 +68,34 @@
     #endif
   #endif
 
+  // --- DEFAULT RF PROFILES ---
+  // 433 MHz HAM_MODE: 433.775 MHz / 125 kHz / SF9 / CR 4/5 / sync 0x12 (unencrypted + callsign)
+  // 868 MHz ISM (EU h1.6 10% sub-band, 869.4-869.65 MHz, up to 500 mW ERP):
+  //   869.556 MHz / 62.5 kHz / SF7 / CR 4/5 / sync 0x68 — sits cleanly between ReticulumNet (869.463)
+  //   and MeshCore NL (869.618), with its own sync word (apart from MeshCore 0x12, LoRaWAN 0x34, Meshtastic 0x2B).
+  // All 868 MHz boards (Heltec V3/V4, LilyGO LoRa32, T-ETH Elite LR1121) share these defaults out of the box.
   #ifndef UM_LORA_FREQ_MHZ
     #if defined(UM_LORA_BAND_433)
       #define UM_LORA_FREQ_MHZ 433.775f
     #else
-      #define UM_LORA_FREQ_MHZ 868.1f
+      #define UM_LORA_FREQ_MHZ 869.556f
     #endif
   #endif
 
   #ifndef UM_LORA_BW_KHZ
-    #define UM_LORA_BW_KHZ 125.0f
+    #if defined(UM_LORA_BAND_433)
+      #define UM_LORA_BW_KHZ 125.0f
+    #else
+      #define UM_LORA_BW_KHZ 62.5f
+    #endif
   #endif
 
   #ifndef UM_LORA_SF
-    #define UM_LORA_SF 9
+    #if defined(UM_LORA_BAND_433)
+      #define UM_LORA_SF 9
+    #else
+      #define UM_LORA_SF 7
+    #endif
   #endif
 
   #ifndef UM_LORA_CR
@@ -92,12 +106,14 @@
     #define UM_LORA_TX_POWER_DBM 14
   #endif
 
-  // LoRa sync word. 0x12 is RadioLib's "private" default, so existing networks keep working.
-  // A network that shares its channel or a neighbouring one with others (0x12 is also used by
-  // MeshCore, 0x34 by LoRaWAN, 0x2B by Meshtastic) can pick its own. Every node of one network
-  // must use the same value.
+  // LoRa sync word. 0x12 on 433 MHz HAM; 0x68 on 868 MHz ISM (keeps UniversalMesh apart from
+  // MeshCore 0x12, LoRaWAN 0x34, and Meshtastic 0x2B). Every node of one network must match.
   #ifndef UM_LORA_SYNC_WORD
-    #define UM_LORA_SYNC_WORD 0x12
+    #if defined(UM_LORA_BAND_433)
+      #define UM_LORA_SYNC_WORD 0x12
+    #else
+      #define UM_LORA_SYNC_WORD 0x68
+    #endif
   #endif
 
   // LR1121 only: TCXO voltage, passed to begin() (the calibration in begin() fails with -707 when it

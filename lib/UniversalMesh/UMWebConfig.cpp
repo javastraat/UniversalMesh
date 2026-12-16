@@ -229,6 +229,7 @@ void UMWebConfig::registerRoutes() {
   _server.on("/wijk_page", HTTP_POST, [this]() { handleWijkPagePost(); });
   _server.on("/wijk_page", HTTP_GET, [this]() { handleWijkPageGet(); });
   _server.on("/wijk_admin", HTTP_POST, [this]() { handleWijkAdminPost(); });
+  _server.on("/screen.bmp", HTTP_GET, [this]() { handleScreenshot(); });
   _server.on("/save", HTTP_POST, [this]() { handleSave(); });
   _server.on("/reset", HTTP_POST, [this]() { handleReset(); });
   _server.on("/reboot", HTTP_POST, [this]() { handleReboot(); });
@@ -516,7 +517,8 @@ String UMWebConfig::buildStatusHtml() {
             "+'<b>WiFi:</b> '+(d.wifiConnected?esc(d.ip):'OFF')+' (Ch '+d.wifiChannel+') | <b>MQTT:</b> '+(d.mqttConnected?'OK':'OFF')+' | <b>WTW:</b> '+(d.strictLoRaWtw?'Strict LoRa':'Hybrid')+'<br>'"
             "+'<b>Mesh:</b> TX '+d.tx+' | RX '+d.rx+' | Fwd Mesh '+d.fwdMesh+' | Fwd MQTT '+d.fwdMqtt+' | 112: '+d.emergency112+'<br>'"
             "+'<b>LoRa:</b> TX '+d.loraTx+' | RX '+d.loraRx+' | Fwd '+d.fwdLoRa+' | RSSI '+d.lastLoRaRssi+' dBm'+(d.lastLoRaCallsign?(' ('+esc(d.lastLoRaCallsign)+')'):'')+'<br>'"
-            "+'<b>Last Event:</b> '+esc(d.lastEvent)+' &nbsp;<a href=\"/status\" style=\"color:#58a6ff\">[JSON]</a>';"
+            "+'<b>Last Event:</b> '+esc(d.lastEvent)+' &nbsp;<a href=\"/status\" style=\"color:#58a6ff\">[JSON]</a>'"
+            "+(scrOn?' <a href=\"/screen.bmp\" target=\"_blank\" style=\"color:#58a6ff\">[Screen]</a>':'');"
             "const pub=d.lastPublicMsg?('<b>['+esc(d.lastPublicFrom||'?')+']</b> '+esc(d.lastPublicMsg)):'No Channel 1 message yet.';"
             "document.getElementById('pubbox').innerHTML=pub;"
             "const lb=document.getElementById('localwijkbox');"
@@ -553,6 +555,7 @@ String UMWebConfig::buildStatusHtml() {
   // Wijk status page: ask over LoRa, then look for the answer every 2 s for up to 20 s
   html += _pageRequestHandler && _pageGetHandler ? F("var pageOn=1;") : F("var pageOn=0;");
   html += _adminHandler ? F("var adminOn=1;") : F("var adminOn=0;");
+  html += _screenshotHandler ? F("var scrOn=1;") : F("var scrOn=0;");
   html += F("let pageT=null;"
             "async function askPage(b){const mac=b.dataset.mac,nm=b.dataset.name||mac;"
             "const pb=document.getElementById('pagebox');clearInterval(pageT);"
@@ -1006,6 +1009,37 @@ void UMWebConfig::handleWijkPageGet() {
   }
   String json = "{\"ok\":true,\"ageSec\":" + String(ageMs / 1000UL) + ",\"text\":\"" + jsonEscape(text) + "\"}";
   _server.send(200, "application/json", json);
+}
+
+namespace {
+// Streams what a screenshot handler writes as HTTP chunks
+class UMChunkPrint : public Print {
+  public:
+    explicit UMChunkPrint(WebServer& s) : _s(s) {}
+    size_t write(uint8_t c) override { return write(&c, 1); }
+    size_t write(const uint8_t* b, size_t n) override {
+      _s.sendContent((const char*)b, n);
+      return n;
+    }
+  private:
+    WebServer& _s;
+};
+}  // namespace
+
+// The device's screen as a BMP: always behind the web password (it can show chat and settings)
+void UMWebConfig::handleScreenshot() {
+  if (!requireAuth()) return;
+  if (!_screenshotHandler) {
+    _server.send(404, "text/plain", "no screen");
+    return;
+  }
+  _server.sendHeader("Cache-Control", "no-store");
+  _server.sendHeader("Content-Disposition", "inline; filename=\"screen.bmp\"");
+  _server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  _server.send(200, "image/bmp", "");
+  UMChunkPrint out(_server);
+  _screenshotHandler(out);
+  _server.sendContent("");   // last chunk
 }
 
 // Admin command to a Wijk (reboot / Bluetooth update mode on a WTW repeater): always behind the web password

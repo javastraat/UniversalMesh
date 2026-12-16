@@ -53,6 +53,10 @@ class UMD1LDisplay {
     void setPower(bool on);
     bool isOn() const { return _on; }
 
+    // Draws the current page for this state (also with the screen off) and writes it to out as a
+    // 480x480 24-bit BMP; the panel itself is not touched. False before the first page (boot screen).
+    bool screenshot(const UMDisplayState& state, Print& out);
+
   private:
     enum Page : uint8_t { PAGE_STATUS = 0, PAGE_WIJKS, PAGE_CHAT, PAGE_SETTINGS, PAGE_COUNT };
     enum Edit : uint8_t { EDIT_NONE = 0, EDIT_CHAT, EDIT_NAME, EDIT_LAT, EDIT_LON, EDIT_WIFIPASS,

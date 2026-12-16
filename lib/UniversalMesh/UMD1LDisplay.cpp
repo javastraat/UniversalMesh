@@ -246,6 +246,46 @@ void UMD1LDisplay::paint(const UMDisplayState* s) {
   }
 }
 
+// Screenshot: the same strips as paint(), as a top-down 24-bit BMP (negative height), not sent to the panel.
+// paint() redraws every strip before it compares, so borrowing gStrip here changes nothing on screen.
+bool UMD1LDisplay::screenshot(const UMDisplayState& s, Print& out) {
+  if (!_ok || _splash || !gStrip) return false;
+  const uint32_t rowBytes = W * 3, imgBytes = rowBytes * H;
+  uint8_t* row = (uint8_t*)malloc(rowBytes);
+  if (!row) return false;
+  uint8_t hdr[54] = {0};
+  auto put32 = [&hdr](int at, uint32_t v) { for (int i = 0; i < 4; i++) hdr[at + i] = (uint8_t)(v >> (8 * i)); };
+  hdr[0] = 'B'; hdr[1] = 'M';
+  put32(2, 54 + imgBytes);   // file size
+  put32(10, 54);             // pixel data offset
+  put32(14, 40);             // BITMAPINFOHEADER
+  put32(18, W);
+  put32(22, (uint32_t)(-H)); // top-down rows
+  hdr[26] = 1;               // planes
+  hdr[28] = 24;              // bits per pixel
+  put32(34, imgBytes);
+  put32(38, 2835); put32(42, 2835);   // 72 dpi
+  out.write(hdr, sizeof hdr);
+  for (int b = 0; b < BANDS; b++) {
+    gPen.oy = b * BAND_H;
+    gStrip->clearClipRect();
+    drawFrame(s);
+    const uint16_t* in = (const uint16_t*)gStrip->getBuffer();
+    for (int y = 0; y < BAND_H; y++) {
+      for (int x = 0; x < W; x++) {
+        uint16_t v = __builtin_bswap16(in[y * W + x]);   // LovyanGFX byte order -> RGB565
+        uint8_t r = (v >> 11) & 0x1F, g = (v >> 5) & 0x3F, bl = v & 0x1F;
+        row[x * 3 + 0] = (uint8_t)((bl << 3) | (bl >> 2));
+        row[x * 3 + 1] = (uint8_t)((g << 2) | (g >> 4));
+        row[x * 3 + 2] = (uint8_t)((r << 3) | (r >> 2));
+      }
+      out.write(row, rowBytes);
+    }
+  }
+  free(row);
+  return true;
+}
+
 // Boot bar: eases toward 95 % over the expected boot time; render() completes it
 void UMD1LDisplay::splashTask(void* arg) {
   UMD1LDisplay* d = (UMD1LDisplay*)arg;

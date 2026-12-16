@@ -139,6 +139,9 @@ bool LoRaTransport::begin() {
   if (state == RADIOLIB_ERR_NONE) {
     _radio->setRfSwitchTable(kLr1121RfSwitchPins, kLr1121RfSwitchTable);
     _radio->setRegulatorDCDC();     // RadioLib leaves the LDO on; DC-DC uses less current
+    _radio->setRxBoostedGainMode(true);   // ~2 dB better sensitivity for a few mA more in receive
+    UM_DEBUG_PRINTF("[LORA] LR1121 %d dBm, RX boosted gain on, RX switch DIO5=%d DIO6=%d\n", (int)UM_LORA_TX_POWER_DBM,
+                    (int)UM_LR1121_RX_DIO5, (int)UM_LR1121_RX_DIO6);
     _radio->setIrqAction(onDioIsr);
   }
 #elif defined(UM_LORA_CHIP_SX1276)

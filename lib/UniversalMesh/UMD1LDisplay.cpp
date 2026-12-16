@@ -158,7 +158,7 @@ UMD1LDisplay::UMD1LDisplay()
     _touchX(0), _touchY(0), _touchDownMs(0), _lastTouchPollMs(0),
     _brightStep(2), _timeoutStep(1),
     _edit(EDIT_NONE), _shift(false),
-    _chan(0), _unreadMask(0), _lastChatId(0), _ack112(0), _pickerOpen(false), _wijkOpen(false), _confirm(CONFIRM_NONE),
+    _chan(0), _unreadMask(0), _lastChatId(0), _ack112(0), _pickerOpen(false), _wijkOpen(false), _wijkPageView(false), _pageAskMs(0), _pageSeenVer(0), _confirm(CONFIRM_NONE),
     _noticeMs(0), _sub(SUB_NONE), _scanning(false), _netCount(0) {
   _editBuf[0] = '\0';
   _chatText[0] = '\0';
@@ -294,6 +294,7 @@ void UMD1LDisplay::openPage(uint8_t page) {
   _page = page;
   _pickerOpen = false;
   _wijkOpen = false;
+  _wijkPageView = false;
   _sub = SUB_NONE;
   _edit = EDIT_NONE;
   if (_page == PAGE_CHAT) _unreadMask &= ~(1u << _chan);
@@ -334,6 +335,7 @@ void UMD1LDisplay::pollInput(uint32_t now) {
       if (_confirm != CONFIRM_NONE) _confirm = CONFIRM_NONE;
       else if (_edit != EDIT_NONE) _edit = EDIT_NONE;
       else if (_pickerOpen) _pickerOpen = false;
+      else if (_wijkPageView) _wijkPageView = false;
       else if (_wijkOpen) _wijkOpen = false;
       else if (_sub != SUB_NONE) _sub = SUB_NONE;
       else openPage((_page + 1) % PAGE_COUNT);
@@ -819,6 +821,10 @@ void UMD1LDisplay::render(const UMDisplayState& s, bool force) {
 
   // Draw at once on a change; the counters, RSSI, ages and last event once a second.
   // Only the strips that changed reach the panel (paint()).
+  if (_mesh && _mesh->pageVersion() != _pageSeenVer) {   // a Wijk status page arrived: show it at once
+    _pageSeenVer = _mesh->pageVersion();
+    _uiVer++;
+  }
   uint32_t h = stateHash(s);
   bool changed = (h != _lastHash);
   if (!force && !changed && now - _lastDrawMs < 1000) return;

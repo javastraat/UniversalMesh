@@ -122,6 +122,9 @@ class UMD1LDisplay {
     bool     _pickerOpen;
     bool     _wijkOpen;           // Wijks page: the detail of _wijkSel instead of the list
     uint8_t  _wijkSel[6];
+    bool     _wijkPageView;       // the detail shows that Wijk's status page (asked over LoRa)
+    uint32_t _pageAskMs;          // when the page was asked (0 = not asked)
+    uint32_t _pageSeenVer;        // UniversalMesh::pageVersion() at the last frame
     Target   _target;
     Confirm  _confirm;
     char     _notice[32];         // "Sent", "Saved", ... for a moment

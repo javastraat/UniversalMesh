@@ -1,6 +1,7 @@
 // SenseCAP D1L screen: the Wijks tab's taps and the detail page of one Wijk. Tapping a row opens it: the full
 // Wijk MAC, the route (direct or via which Wijk), role and LoRa band, signal, clients, position, distance and
-// direction from this Wijk, discovery answers and last seen, with "Chat to this Wijk" and "Discover".
+// direction from this Wijk, discovery answers and last seen, with "Chat to this Wijk" and "Page". Page asks that
+// Wijk for its status page over LoRa (UniversalMesh::requestWijkPage) and shows the answer when it arrives.
 #include "UMD1LDisplay.h"
 
 #if defined(ESP32) && defined(UM_FEATURE_DISPLAY) && defined(UM_BOARD_SENSECAP_D1L)
@@ -22,6 +23,7 @@ const char* roleName(uint8_t r) {
     case 0:  return "Client";
     case 1:  return "Coordinator";
     case 2:  return "WTW gateway";
+    case 3:  return "WTW repeater";
     default: return "?";
   }
 }
@@ -52,6 +54,27 @@ const char* compass(float deg) {
 }
 }  // namespace
 
+// The status page of _wijkSel: the last answer (if any) and whether an ask is still open
+static void drawPageText(const char* text, int y, int yMax) {
+  gCanvas->setTextDatum(textdatum_t::top_left);
+  gCanvas->setFont(&fonts::FreeSans9pt7b);
+  gCanvas->setTextColor(C_TEXT);
+  char line[UM_MAX_PAYLOAD_SIZE + 1], wrapped[4][72];
+  const char* p = text;
+  while (*p && y + 22 <= yMax) {
+    const char* nl = strchr(p, '\n');
+    size_t len = nl ? (size_t)(nl - p) : strlen(p);
+    if (len > UM_MAX_PAYLOAD_SIZE) len = UM_MAX_PAYLOAD_SIZE;
+    memcpy(line, p, len);
+    line[len] = '\0';
+    int n = len ? wrapText(line, W - 48, wrapped, 4) : 0;
+    for (int i = 0; i < n && y + 22 <= yMax; i++, y += 22) gCanvas->drawString(wrapped[i], 24, y);
+    if (!n) y += 10;   // an empty line: a small gap
+    p += len;
+    if (*p == '\n') p++;
+  }
+}
+
 void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
   const UMWijkEntry* e = _mesh ? _mesh->wijkDirectory().find(_wijkSel) : nullptr;
   char mac[18], v[64];
@@ -62,6 +85,32 @@ void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
   gCanvas->setFont(&fonts::FreeSansBold12pt7b);
   gCanvas->setTextColor(C_TEXT);
   gCanvas->drawString((e && e->wijkName[0]) ? e->wijkName : "Wijk", BACK_W + 28, y0 + 26);
+
+  if (_wijkPageView) {
+    int by = y1 - BTN_H - 8, bw = (W - 36) / 2;
+    uint32_t age = 0;
+    const char* page = _mesh ? _mesh->wijkPage(_wijkSel, &age) : nullptr;
+    uint32_t sinceAsk = millis() - _pageAskMs;
+    bool fresh = page && _pageAskMs && age <= sinceAsk;   // arrived after the last ask
+    bool waiting = _pageAskMs && !fresh && sinceAsk < 20000;
+    card(12, y0 + 52, W - 24, by - y0 - 60);
+    if (page) drawPageText(page, y0 + 62, by - 34);
+    char status[48];
+    if (waiting) snprintf(status, sizeof status, "Asking over LoRa...");
+    else if (!page) snprintf(status, sizeof status, "No answer: out of range, or no page");
+    else {
+      char a[16];
+      ageText(age, a, sizeof a);
+      snprintf(status, sizeof status, "%s%s ago", fresh || !_pageAskMs ? "Received " : "No new answer; page from ", a);
+    }
+    gCanvas->setTextDatum(textdatum_t::middle_left);
+    gCanvas->setFont(&fonts::FreeSansBold9pt7b);
+    gCanvas->setTextColor(waiting ? C_ACCENT : (page ? C_SOFT : C_ORANGE));
+    gCanvas->drawString(status, 24, page ? by - 20 : y0 + 120);
+    button(12, by, bw, BTN_H, "Chat to this Wijk", C_ACCENT);
+    button(24 + bw, by, bw, BTN_H, waiting ? "..." : "Ask again", C_LINE, C_TEXT);
+    return;
+  }
 
   if (!e || !e->valid) {
     gCanvas->setTextDatum(textdatum_t::middle_center);
@@ -134,7 +183,7 @@ void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
 
   int bw = (W - 36) / 2;
   button(12, by, bw, BTN_H, "Chat to this Wijk", C_ACCENT);
-  button(24 + bw, by, bw, BTN_H, "Discover", C_LINE, C_TEXT);
+  button(24 + bw, by, bw, BTN_H, "Page", C_LINE, C_TEXT);
   if (noticeShown()) {
     gCanvas->setTextDatum(textdatum_t::middle_right);
     gCanvas->setFont(&fonts::FreeSansBold9pt7b);
@@ -152,9 +201,20 @@ void UMD1LDisplay::wijksTap(int x, int y) {
   };
 
   if (_wijkOpen) {
-    if (inside(x, y, 12, _y0 + 8, BACK_W, 36)) { _wijkOpen = false; return; }
+    if (inside(x, y, 12, _y0 + 8, BACK_W, 36)) {
+      if (_wijkPageView) _wijkPageView = false;
+      else _wijkOpen = false;
+      return;
+    }
     int by = y1 - BTN_H - 8, bw = (W - 36) / 2;
-    if (inside(x, y, 24 + bw, by, bw, BTN_H)) { discover(); return; }
+    if (inside(x, y, 24 + bw, by, bw, BTN_H)) {   // Page / Ask again
+      if (_wijkPageView && _pageAskMs && millis() - _pageAskMs < 20000) return;   // still waiting
+      bool ok = _mesh && _mesh->requestWijkPage(_wijkSel);
+      _wijkPageView = true;
+      _pageAskMs = ok ? millis() : 0;
+      if (!ok) notice("Could not send");
+      return;
+    }
     if (inside(x, y, 12, by, bw, BTN_H)) {
       const UMWijkEntry* e = _mesh ? _mesh->wijkDirectory().find(_wijkSel) : nullptr;
       if (!e || !e->valid) return;
@@ -185,6 +245,8 @@ void UMD1LDisplay::wijksTap(int x, int y) {
     if (row == want) {
       memcpy(_wijkSel, e->wijkMac, 6);
       _wijkOpen = true;
+      _wijkPageView = false;
+      _pageAskMs = 0;
       return;
     }
     row++;

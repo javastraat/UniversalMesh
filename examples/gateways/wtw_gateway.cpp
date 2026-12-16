@@ -197,6 +197,11 @@ void setup() {
   webConfig.setWijkDirectory(&gateway.mesh().wijkDirectory());
   webConfig.setClientDirectory(&gateway.mesh().clientDirectory());
   webConfig.setDiscoverHandler(handleGatewayDiscover);
+  webConfig.setPageHandlers(
+      [](const uint8_t wijkMac[6]) { return gateway.mesh().requestWijkPage(wijkMac); },
+      [](const uint8_t wijkMac[6], uint32_t* ageMs) { return gateway.mesh().wijkPage(wijkMac, ageMs); });
+  webConfig.setAdminHandler(
+      [](const uint8_t wijkMac[6], uint8_t op) { return (int)gateway.mesh().sendWijkAdmin(wijkMac, op); });
   gateway.onV2Message(onGatewayV2Rx);
 
   bool setupAp = webConfig.checkBootButtonTrigger();

@@ -10,6 +10,7 @@
 #include "EspNowTransport.h"
 #include "SeenMessageCache.h"
 #include "UMCrypto.h"
+#include "UMAdmin.h"
 #include "PriorityPacketQueue.h"
 #include "UMConfig.h"
 #include "WijkDirectory.h"
@@ -133,6 +134,19 @@ class UniversalMesh {
     float latitude() const { return _latitude; }
     float longitude() const { return _longitude; }
 
+    // --- Wijk status page: a short text page (name, uptime, counters, ...) a Coordinator / WTW Gateway / relay sends
+    //     on request. requestWijkPage() asks a remote Wijk; the answer arrives later over LoRa (wijkPage()). ---
+    bool requestWijkPage(const uint8_t wijkMac[6]);
+    // The last page received from this Wijk, or nullptr; *ageMs = how long ago it arrived
+    const char* wijkPage(const uint8_t wijkMac[6], uint32_t* ageMs = nullptr) const;
+    uint32_t pageVersion() const { return _pageVersion; }   // grows with every page received
+
+    // --- Admin commands to a Wijk (today: reboot / Bluetooth update mode on a WTW repeater), signed with the admin
+    //     key from the config. The target confirms with a status page (wijkPage()). ---
+    enum AdminSendResult { ADMIN_SENT = 0, ADMIN_NO_KEY, ADMIN_NO_TIME, ADMIN_BAD_TARGET, ADMIN_SEND_FAILED };
+    AdminSendResult sendWijkAdmin(const uint8_t wijkMac[6], uint8_t op);
+    bool hasAdminKey() const { return _hasAdminKey; }
+
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
     bool enableLoRaEx(const UMNodeConfig& cfg);
     WTWRouter& wtwRouter() { return _wtwRouter; }
@@ -241,6 +255,23 @@ class UniversalMesh {
     void handleLegacyV1Receive(const uint8_t* mac, const uint8_t* data, size_t len);
     void handleV2Receive(const uint8_t* mac, const uint8_t* data, size_t len, int16_t rssi);
     void handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, int16_t rssi);
+    void handleWijkPagePacket(const MeshPacketV2* pkt, const uint8_t* payload, size_t len);
+    size_t buildOwnPage(char* out, size_t max) const;
+
+    // Wijk status pages received (the last few Wijks asked)
+    struct UMPageEntry {
+      uint8_t  wijkMac[6];
+      uint32_t receivedMs;
+      bool     valid;
+      char     text[UM_MAX_PAYLOAD_SIZE + 1];
+    };
+    static const int UM_PAGE_CACHE = 4;
+    UMPageEntry _pages[UM_PAGE_CACHE];
+    uint32_t    _pageVersion;
+    uint32_t    _lastPageAnswerMs;
+    uint8_t     _adminKey[UM_ADMIN_KEY_SIZE];
+    bool        _hasAdminKey;
+    uint32_t    _lastAdminCounter;
     void handleClientRegReq(const MeshPacketV2* pkt, const uint8_t* payload, size_t len);
     void handleClientRegAck(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, int16_t rssi);
     void handleLocalWijkScan(const MeshPacketV2* pkt);

@@ -6,6 +6,7 @@
 #include "UMPacket.h"
 #include "SeenMessageCache.h"
 #include "UMCrypto.h"
+#include "UMAdmin.h"
 #include "PriorityPacketQueue.h"
 #include "UMConfig.h"
 #include "WTWRouter.h"
@@ -816,6 +817,35 @@ static bool test_network_key_isolation_and_config_security() {
 // ----------------------------------------------------------------------------
 // 13. Per-Sender SeenMessageCache & Malformed/Boundary Packet Fuzzing
 // ----------------------------------------------------------------------------
+static bool test_admin_command_sign_verify() {
+  const uint8_t rpt[6] = {0xC8, 0x5E, 0x8A, 0xA1, 0x40, 0x21};
+  const uint8_t other[6] = {0xC8, 0x5E, 0x8A, 0xA1, 0x40, 0x22};
+  uint8_t key[UM_ADMIN_KEY_SIZE], wrong[UM_ADMIN_KEY_SIZE], again[UM_ADMIN_KEY_SIZE];
+  umAdminKey("roof-secret", key);
+  umAdminKey("roof-secreT", wrong);
+  umAdminKey("roof-secret", again);
+  ASSERT_TRUE(memcmp(key, again, sizeof key) == 0);   // same passphrase, same key on gateway and repeater
+  ASSERT_TRUE(memcmp(key, wrong, sizeof key) != 0);
+  ASSERT_EQ(sizeof(UMAdminPayload), 28u);
+
+  UMAdminPayload p, out;
+  umAdminSign(key, UM_ADMIN_OP_DFU_BLE, 1765900000UL, rpt, p);
+  const uint8_t* raw = reinterpret_cast<const uint8_t*>(&p);
+  ASSERT_TRUE(umAdminVerify(key, raw, sizeof p, rpt, out));
+  ASSERT_EQ(out.op, UM_ADMIN_OP_DFU_BLE);
+  ASSERT_EQ(out.counter, 1765900000UL);
+  ASSERT_TRUE(!umAdminVerify(wrong, raw, sizeof p, rpt, out));     // wrong key
+  ASSERT_TRUE(!umAdminVerify(key, raw, sizeof p, other, out));     // meant for another repeater
+  ASSERT_TRUE(!umAdminVerify(key, raw, sizeof p - 1, rpt, out));   // truncated
+  UMAdminPayload t = p;
+  t.op = UM_ADMIN_OP_REBOOT;                                       // op changed in flight
+  ASSERT_TRUE(!umAdminVerify(key, reinterpret_cast<const uint8_t*>(&t), sizeof t, rpt, out));
+  t = p;
+  t.counter++;                                                     // counter changed in flight
+  ASSERT_TRUE(!umAdminVerify(key, reinterpret_cast<const uint8_t*>(&t), sizeof t, rpt, out));
+  return true;
+}
+
 static bool test_seen_cache_srcmac_and_malformed_packets() {
   // Default 10-minute expiry & 128-entry capacity keyed on (messageId, payloadType, srcMac)
   SeenMessageCache cache;
@@ -832,6 +862,13 @@ static bool test_seen_cache_srcmac_and_malformed_packets() {
   // Still seen at 9m 59s, expired after 10m (600,000 ms)
   ASSERT_TRUE(cache.isSeen(1, UM_PAYLOAD_DATA, srcA, 600999));
   ASSERT_TRUE(!cache.isSeen(1, UM_PAYLOAD_DATA, srcA, 601001));
+
+  // A rebooted sender starts its message IDs at 1 again with the next boot count: not a duplicate
+  SeenMessageCache boot;
+  ASSERT_TRUE(!boot.checkAndMark(2, UM_PAYLOAD_DATA, srcA, 1000, 40));
+  ASSERT_TRUE(boot.checkAndMark(2, UM_PAYLOAD_DATA, srcA, 2000, 40));    // same boot: duplicate
+  ASSERT_TRUE(!boot.checkAndMark(2, UM_PAYLOAD_DATA, srcA, 3000, 41));   // after reboot: new packet
+  ASSERT_TRUE(boot.isSeen(2, UM_PAYLOAD_DATA, srcA, 4000, 41));
 
   // Malformed / boundary packet checks
   uint8_t tiny[4] = {0x20, 0x00, 0x00, 0x00};
@@ -878,6 +915,7 @@ int main() {
   RUN_TEST(test_hmac_sha256_and_mic_tamper);
   RUN_TEST(test_network_key_isolation_and_config_security);
   RUN_TEST(test_seen_cache_srcmac_and_malformed_packets);
+  RUN_TEST(test_admin_command_sign_verify);
 
   printf("\nResult: %d/%d tests passed.\n", gTestsRun - gTestsFailed, gTestsRun);
   return (gTestsFailed == 0) ? 0 : 1;

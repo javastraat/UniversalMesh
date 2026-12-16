@@ -1,6 +1,6 @@
 #include "LoRaTransport.h"
 
-#if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
+#if (defined(ESP32) || defined(ARDUINO_ARCH_NRF52)) && defined(UM_PLUGIN_LORA_EX)
 
 #include "WTWRouter.h"
 #if defined(UM_BOARD_SENSECAP_D1L)
@@ -61,6 +61,9 @@ bool LoRaTransport::begin() {
   // CS is an expander bit, driven by RadioLib through the board's HAL
   _spi->begin(UM_LORA_PIN_SCK, UM_LORA_PIN_MISO, UM_LORA_PIN_MOSI, -1);
   umd1l::begin();
+#elif defined(ARDUINO_ARCH_NRF52)
+  // nRF52: the SPI pins come from the board variant
+  _spi->begin();
 #elif defined(UM_LORA_CHIP_LR1121)
   // No CS pin here: RadioLib drives CS itself; hardware CS makes the LR1121 answer -707
   _spi->begin(UM_LORA_PIN_SCK, UM_LORA_PIN_MISO, UM_LORA_PIN_MOSI, -1);
@@ -110,6 +113,9 @@ bool LoRaTransport::begin() {
 #if defined(UM_LORA_PIN_PA_TX_EN)
     // Front end TX path: RadioLib sets this pin HIGH while transmitting, LOW while receiving
     _radio->setRfSwitchPins(RADIOLIB_NC, paTxPin);
+#elif defined(UM_LORA_PIN_RXEN)
+    // RF switch receive side: RadioLib sets this pin HIGH while receiving; DIO2 drives the transmit side
+    _radio->setRfSwitchPins(UM_LORA_PIN_RXEN, RADIOLIB_NC);
 #endif
     _radio->setDio1Action(onDioIsr);
   }
@@ -225,4 +231,4 @@ void LoRaTransport::update() {
   startListening();
 }
 
-#endif // ESP32 && UM_PLUGIN_LORA_EX
+#endif // (ESP32 || NRF52) && UM_PLUGIN_LORA_EX

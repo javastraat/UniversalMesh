@@ -40,6 +40,14 @@
 #define UM_PAYLOAD_CLIENT_REG_ACK       0x24
 #define UM_PAYLOAD_LOCAL_WIJK_SCAN      0x25
 #define UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE  0x26
+// Wijk status page: a Wijk asks another Wijk (targetWijkMac) for its page; the answer is up to UM_MAX_PAYLOAD_SIZE
+// characters of plain text (lines split by '\n'), sent back to the asker's Wijk. Both on the Public channel.
+// The request's payload is one byte, the page number (0 = the main page).
+#define UM_PAYLOAD_WIJK_PAGE_REQ        0x27
+#define UM_PAYLOAD_WIJK_PAGE_RESP       0x28
+// Wijk admin command: a signed command to one Wijk (targetWijkMac), today reboot or Bluetooth update mode on a WTW
+// repeater. Public channel; the payload is a UMAdminPayload signed with the admin key (UMAdmin.h).
+#define UM_PAYLOAD_WIJK_ADMIN           0x29
 
 // --- V2 HEADER FLAGS (4-bit mask) ---
 #define UM_FLAG_NONE               0x00
@@ -59,7 +67,8 @@
 enum MeshRole {
   MESH_NODE = 0,
   MESH_COORDINATOR = 1,
-  MESH_WTW_GATEWAY = 2
+  MESH_WTW_GATEWAY = 2,
+  MESH_WTW_REPEATER = 3   // LoRa-only Wijk without clients that carries WTW traffic (announced in beacons only)
 };
 
 // --- MAC ADDRESS HELPERS (Wijk ID = Coordinator MAC, Client ID = Node MAC) ---

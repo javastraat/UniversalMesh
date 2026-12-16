@@ -7,7 +7,9 @@
 
 /**
  * @brief Memory-efficient ring buffer deduplication & replay cache storing recent
- *        (messageId, payloadType, srcMac[6], timestampMs) tuples with default expiry.
+ *        (messageId, payloadType, srcMac[6], bootCount, timestampMs) tuples with default expiry.
+ *        bootCount is the sender's boot counter from the packet: after a reboot its message IDs start again
+ *        at 1, and without it those new packets would be taken for old ones until they expire.
  */
 class SeenMessageCache {
   public:
@@ -17,9 +19,9 @@ class SeenMessageCache {
 
     void setExpiryMs(uint32_t expiryMs);
 
-    bool isSeen(uint32_t messageId, uint8_t payloadType, const uint8_t srcMac[6], uint32_t nowMs = 0) const;
-    void markSeen(uint32_t messageId, uint8_t payloadType, const uint8_t srcMac[6], uint32_t nowMs = 0);
-    bool checkAndMark(uint32_t messageId, uint8_t payloadType, const uint8_t srcMac[6], uint32_t nowMs = 0);
+    bool isSeen(uint32_t messageId, uint8_t payloadType, const uint8_t srcMac[6], uint32_t nowMs = 0, uint16_t bootCount = 0) const;
+    void markSeen(uint32_t messageId, uint8_t payloadType, const uint8_t srcMac[6], uint32_t nowMs = 0, uint16_t bootCount = 0);
+    bool checkAndMark(uint32_t messageId, uint8_t payloadType, const uint8_t srcMac[6], uint32_t nowMs = 0, uint16_t bootCount = 0);
 
     // Legacy 3-argument overloads (zero srcMac)
     bool isSeen(uint32_t messageId, uint8_t payloadType, uint32_t nowMs = 0) const;
@@ -34,6 +36,7 @@ class SeenMessageCache {
       uint32_t messageId;
       uint32_t timestampMs;
       uint8_t  srcMac[6];
+      uint16_t bootCount;
       uint8_t  payloadType;
       bool     valid;
     };

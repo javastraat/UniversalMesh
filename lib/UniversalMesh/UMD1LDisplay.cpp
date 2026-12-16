@@ -708,10 +708,14 @@ void UMD1LDisplay::drawWijksPage(int y0, int y1) {
     gCanvas->setTextDatum(textdatum_t::top_left);
     gCanvas->setFont(&fonts::FreeSansBold9pt7b);
     gCanvas->setTextColor(C_TEXT);
-    gCanvas->drawString(e->wijkName[0] ? e->wijkName : mac, x0 + 12, y + 5);
+    const char* nm = e->wijkName[0] ? e->wijkName : mac;
+    gCanvas->drawString(nm, x0 + 12, y + 5);
+    bool rpt = e->role == MESH_WTW_REPEATER;
+    if (rpt) repeaterIcon(x0 + 12 + gCanvas->textWidth(nm) + 6, y + 2, C_ACCENT);
     gCanvas->setFont(&fonts::FreeSans9pt7b);
     gCanvas->setTextColor(C_SOFT);
-    snprintf(buf, sizeof buf, "%s  -  %u clients", mac, (unsigned)e->clientCount);
+    if (rpt) snprintf(buf, sizeof buf, "%s  -  repeater", mac);
+    else snprintf(buf, sizeof buf, "%s  -  %u clients", mac, (unsigned)e->clientCount);
     gCanvas->drawString(buf, x0 + 12, y + 25);
 
     gCanvas->setFont(&fonts::FreeSansBold9pt7b);

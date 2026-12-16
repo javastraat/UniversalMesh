@@ -89,7 +89,10 @@ void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
   gCanvas->setTextDatum(textdatum_t::middle_left);
   gCanvas->setFont(&fonts::FreeSansBold12pt7b);
   gCanvas->setTextColor(C_TEXT);
-  gCanvas->drawString((e && e->wijkName[0]) ? e->wijkName : "Wijk", BACK_W + 28, y0 + 26);
+  const char* title = (e && e->wijkName[0]) ? e->wijkName : "Wijk";
+  gCanvas->drawString(title, BACK_W + 28, y0 + 26);
+  bool rpt = e && e->valid && e->role == MESH_WTW_REPEATER;   // no chat to a repeater: nobody reads it there
+  if (rpt) repeaterIcon(BACK_W + 28 + gCanvas->textWidth(title) + 8, y0 + 17, C_ACCENT);
 
   if (_wijkPageView) {
     int by = y1 - BTN_H - 8, bw = (W - 36) / 2;
@@ -113,8 +116,12 @@ void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
     gCanvas->setFont(&fonts::FreeSansBold9pt7b);
     gCanvas->setTextColor(waiting ? C_ACCENT : (page ? C_SOFT : C_ORANGE));
     gCanvas->drawString(status, 24, page ? by - 20 : y0 + 120);
-    button(12, by, bw, BTN_H, "Chat to this Wijk", C_ACCENT);
-    button(24 + bw, by, bw, BTN_H, waiting ? "..." : "Ask again", C_LINE, C_TEXT);
+    if (rpt) {
+      button(12, by, W - 24, BTN_H, waiting ? "..." : "Ask again", C_LINE, C_TEXT);
+    } else {
+      button(12, by, bw, BTN_H, "Chat to this Wijk", C_ACCENT);
+      button(24 + bw, by, bw, BTN_H, waiting ? "..." : "Ask again", C_LINE, C_TEXT);
+    }
     return;
   }
 
@@ -127,7 +134,6 @@ void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
   }
 
   int by = y1 - BTN_H - 8;
-  bool rpt = e->role == MESH_WTW_REPEATER;
   int ay = by - ADM_H - 8;                         // the repeater's admin row, above Chat / Page
   int ih = rpt ? RPT_ITEM_H : ITEM_H;
   int y = y0 + 56;
@@ -195,8 +201,12 @@ void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
   item("Last seen", v);
 
   int bw = (W - 36) / 2;
-  button(12, by, bw, BTN_H, "Chat to this Wijk", C_ACCENT);
-  button(24 + bw, by, bw, BTN_H, "Status", C_LINE, C_TEXT);
+  if (rpt) {
+    button(12, by, W - 24, BTN_H, "Status", C_LINE, C_TEXT);
+  } else {
+    button(12, by, bw, BTN_H, "Chat to this Wijk", C_ACCENT);
+    button(24 + bw, by, bw, BTN_H, "Status", C_LINE, C_TEXT);
+  }
   if (rpt) {
     bool key = _mesh && _mesh->hasAdminKey();
     button(12, ay, bw, ADM_H, "Reboot", C_LINE, key ? C_TEXT : C_SOFT);
@@ -251,7 +261,8 @@ void UMD1LDisplay::wijksTap(int x, int y) {
       _confirm = inside(x, y, 12, ay, bw, ADM_H) ? CONFIRM_RPT_REBOOT : CONFIRM_RPT_DFU;
       return;
     }
-    if (inside(x, y, 24 + bw, by, bw, BTN_H)) {   // Page / Ask again
+    bool selRpt = sel && sel->valid && sel->role == MESH_WTW_REPEATER;
+    if (inside(x, y, 24 + bw, by, bw, BTN_H) || (selRpt && inside(x, y, 12, by, W - 24, BTN_H))) {   // Status / Ask again
       if (_wijkPageView && _pageAskMs && millis() - _pageAskMs < 20000) return;   // still waiting
       _adminOp = 0;
       bool ok = _mesh && _mesh->requestWijkPage(_wijkSel);

@@ -82,7 +82,8 @@ void UMD1LDisplay::checkNewChat() {
 // Targets ("To" picker)
 // ---------------------------------------------------------------------------------------------------------
 
-// This Wijk, each Wijk heard (all of it), each client registered here, and 112 to all Wijks
+// This Wijk, each Wijk heard (all of it; not WTW repeaters: no users there, and they relay without being
+// addressed), each client registered here, and 112 to all Wijks
 int UMD1LDisplay::buildTargets(Target* out, int max) const {
   int n = 0;
   char mac[9];
@@ -94,7 +95,7 @@ int UMD1LDisplay::buildTargets(Target* out, int max) const {
     const WijkDirectory& wd = _mesh->wijkDirectory();
     for (size_t i = 0; i < wd.count() && n < max - 1; i++) {
       const UMWijkEntry* e = wd.at(i);
-      if (!e || !e->valid) continue;
+      if (!e || !e->valid || e->role == MESH_WTW_REPEATER) continue;
       Target& t = out[n++];
       memset(&t, 0, sizeof t);
       memcpy(t.wijk, e->wijkMac, 6);

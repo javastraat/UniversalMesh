@@ -55,6 +55,8 @@ struct Pen {
   void drawRoundRect(int x, int y, int w, int h, int r, uint16_t c) { s->drawRoundRect(x, y - oy, w, h, r, c); }
   void drawFastHLine(int x, int y, int w, uint16_t c) { s->drawFastHLine(x, y - oy, w, c); }
   void fillCircle(int x, int y, int r, uint16_t c) { s->fillCircle(x, y - oy, r, c); }
+  void drawLine(int x0, int y0, int x1, int y1, uint16_t c) { s->drawLine(x0, y0 - oy, x1, y1 - oy, c); }
+  void fillArc(int x, int y, int r0, int r1, float a0, float a1, uint16_t c) { s->fillArc(x, y - oy, r0, r1, a0, a1, c); }
   void drawWideLine(int x0, int y0, int x1, int y1, float w, uint16_t c) {
     s->drawWideLine(x0, y0 - oy, x1, y1 - oy, w, c);
   }
@@ -80,6 +82,20 @@ inline void card(int x, int y, int w, int h, uint16_t fill = C_CARD, uint16_t li
 }
 
 inline void dot(int x, int y, uint16_t c) { gCanvas->fillCircle(x, y, 6, c); }
+
+// Small WTW repeater icon (18 x 18, top-left x/y): a mast with radio waves on both sides
+inline void repeaterIcon(int x, int y, uint16_t c) {
+  int cx = x + 9, cy = y + 6;
+  gCanvas->fillCircle(cx, cy, 2, c);
+  gCanvas->fillRect(cx - 1, cy, 2, 12, c);
+  gCanvas->drawLine(cx, cy + 5, cx - 4, y + 17, c);
+  gCanvas->drawLine(cx, cy + 5, cx + 4, y + 17, c);
+  for (int r = 5; r <= 8; r += 3) {
+    gCanvas->fillArc(cx, cy, r, r + 1, 140, 220, c);   // left wave
+    gCanvas->fillArc(cx, cy, r, r + 1, 320, 359, c);   // right wave (two parts: no wrap past 0 degrees)
+    gCanvas->fillArc(cx, cy, r, r + 1, 0, 40, c);
+  }
+}
 
 // A filled button with a centred label
 inline void button(int x, int y, int w, int h, const char* label, uint16_t fill, uint16_t text = C_WHITE) {

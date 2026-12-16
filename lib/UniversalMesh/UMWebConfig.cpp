@@ -480,6 +480,10 @@ String UMWebConfig::buildStatusHtml() {
   html += F("<script>"
             "function esc(s){return String(s).replace(/[&<>\"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));}"
             "function shortMac(m){return m&&m.length>=17?m.slice(9):m;}"
+            // WTW repeater icon: a mast with radio waves (as on the D1L)
+            "const RPT_ICON='<svg width=\"15\" height=\"15\" viewBox=\"0 0 18 18\" style=\"vertical-align:-2px;margin-left:5px\" "
+            "fill=\"none\" stroke=\"#58a6ff\" stroke-width=\"1.6\"><title>WTW repeater</title><circle cx=\"9\" cy=\"6\" r=\"1.6\" fill=\"#58a6ff\"/>"
+            "<path d=\"M9 6v11M9 10l-4 7M9 10l4 7M5 2.5a5 5 0 0 0 0 7M13 2.5a5 5 0 0 1 0 7M2.5 1a8 8 0 0 0 0 10M15.5 1a8 8 0 0 1 0 10\"/></svg>';"
             // Distance and compass direction from this Wijk to another (both need a position)
             "function wDist(a1,o1,a2,o2){if(!a1&&!o1||!a2&&!o2)return '-';const r=Math.PI/180,"
             "dl=(a2-a1)*r,dn=(o2-o1)*r,h=Math.sin(dl/2)**2+Math.cos(a1*r)*Math.cos(a2*r)*Math.sin(dn/2)**2,"
@@ -491,7 +495,7 @@ String UMWebConfig::buildStatusHtml() {
             "const sel=document.getElementById('twSel');if(!sel)return;"
             "const cur=sel.value;"
             "const opts=[{v:'00:00:00:00:00:00',t:'Local Wijk Only (no prefix)'}];"
-            "(wijks||[]).forEach(w=>{"
+            "(wijks||[]).forEach(w=>{if(w.role==='WTW-RPT')return;"   // no chat to a repeater: nobody reads it there
             "const via=(w.hops>1&&w.nextHopMac)?(' via '+shortMac(w.nextHopMac)):'';"
             "opts.push({v:w.wijkMac,t:w.wijkMac+(w.name?(' ('+w.name+', '+w.hops+'h'+via+')'):(' ('+w.hops+'h'+via+')'))});});"
             "opts.push({v:'FF:FF:FF:FF:FF:FF',t:'All Wijks (Broadcast)'});"
@@ -529,14 +533,19 @@ String UMWebConfig::buildStatusHtml() {
             "if(dl&&d.activeClients){dl.innerHTML=d.activeClients.map(c=>'<option value=\"'+esc(c.mac)+'\">'+esc(c.name||c.mac)+'</option>').join('');}"
             "const wb=document.getElementById('wijkbox');"
             "if(!d.knownWijks||!d.knownWijks.length){wb.innerHTML='<small style=\"color:#8b949e\">No neighbor Wijks responded yet.</small>';}"
-            "else{wb.innerHTML='<table><tr><th>Wijk Prefix (MAC)</th><th>Name</th><th>Route</th><th>Role</th><th>Signal</th><th>Distance</th><th>Clients</th><th>Age</th>'+(pageOn?'<th></th>':'')+'</tr>'+d.knownWijks.map(w=>{"
-            "const rt=(w.hops<=1)?'Direct (1h)':(w.hops+'h via '+shortMac(w.nextHopMac||'?'));"
+            // One cell for name + MAC (short, full one on hover), short route text, no breaks inside a value; the table
+            // scrolls sideways inside the card if it still does not fit
+            "else{wb.innerHTML='<div style=\"overflow-x:auto\"><table><tr><th>Wijk</th><th>Route</th><th>Role</th><th>Signal</th><th>Distance</th><th>Clients</th><th>Age</th>'+(pageOn?'<th></th>':'')+'</tr>'+d.knownWijks.map(w=>{"
+            "const rt=(w.hops<=1)?'Direct':(w.hops+'h via '+shortMac(w.nextHopMac||'?'));"
             // Signal: of the Wijk itself when direct, else of the next hop that told us about it (greyed)
             "const sg=(w.rssi||w.rssi===0)?((w.hops<=1)?w.rssi+' dBm':'<span style=\"color:#8b949e\" title=\"signal of the next hop\">'+w.rssi+' dBm</span>'):'-';"
             "const ds=wDist(d.lat,d.lon,w.lat,w.lon);"
-            "const bt=(lbl,fn)=>'<button type=\"button\" class=\"btn-s\" style=\"margin:0 4px 0 0;padding:4px 8px;font-size:.78rem\" data-mac=\"'+esc(w.wijkMac)+'\" data-name=\"'+esc(w.name||'')+'\" onclick=\"'+fn+'\">'+lbl+'</button>';"
-            "const pg=pageOn?'<td style=\"white-space:nowrap\">'+bt('Status','askPage(this)')+((adminOn&&w.role==='WTW-RPT')?bt('Reboot','sendAdmin(this,\\'reboot\\')')+bt('DFU','sendAdmin(this,\\'dfu\\')'):'')+'</td>':'';"
-            "return '<tr><td class=\"mono\"><b>'+esc(w.wijkMac)+'</b></td><td>'+esc(w.name||'-')+'</td><td class=\"mono\">'+esc(rt)+'</td><td>'+esc(w.role||'-')+'</td><td>'+sg+'</td><td>'+esc(ds)+'</td><td>'+w.clients+'</td><td>'+w.ageSec+'s</td>'+pg+'</tr>';}).join('')+'</table>';}"
+            "const bt=(lbl,fn)=>'<button type=\"button\" class=\"btn-s\" style=\"margin:2px 4px 2px 0;padding:4px 8px;font-size:.78rem\" data-mac=\"'+esc(w.wijkMac)+'\" data-name=\"'+esc(w.name||'')+'\" onclick=\"'+fn+'\">'+lbl+'</button>';"
+            "const pg=pageOn?'<td>'+bt('Status','askPage(this)')+((adminOn&&w.role==='WTW-RPT')?bt('Reboot','sendAdmin(this,\\'reboot\\')')+bt('DFU','sendAdmin(this,\\'dfu\\')'):'')+'</td>':'';"
+            "const nw='<td style=\"white-space:nowrap\">';"
+            "return '<tr>'+nw+'<b>'+esc(w.name||shortMac(w.wijkMac))+'</b>'+(w.role==='WTW-RPT'?RPT_ICON:'')"
+            "+'<br><small class=\"mono\" style=\"color:#8b949e\" title=\"'+esc(w.wijkMac)+'\">'+esc(shortMac(w.wijkMac))+'</small></td>'"
+            "+nw+esc(rt)+'</td>'+nw+esc(w.role||'-')+'</td>'+nw+sg+'</td>'+nw+esc(ds)+'</td><td>'+w.clients+'</td>'+nw+w.ageSec+'s</td>'+pg+'</tr>';}).join('')+'</table></div>';}"
             "syncWijkDropdown(d.knownWijks);"
             "}catch(e){}}"
             "async function discoverNow(){await fetch('/discover',{method:'POST'});setTimeout(loadStatus,1200);}");

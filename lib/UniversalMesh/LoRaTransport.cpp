@@ -99,6 +99,12 @@ bool LoRaTransport::begin() {
   digitalWrite(UM_LORA_PIN_PA_EN, HIGH);
   delay(1);
 #endif
+#if defined(UM_LORA_PIN_RXEN) && !defined(UM_LORA_PIN_PA_TX_EN)
+  // RF switch receive side: HIGH = receive (the normal state), LOW while transmitting (sendPacket); DIO2 drives the
+  // transmit side by itself
+  pinMode(UM_LORA_PIN_RXEN, OUTPUT);
+  digitalWrite(UM_LORA_PIN_RXEN, HIGH);
+#endif
   int state = _radio->begin(UM_LORA_FREQ_MHZ, UM_LORA_BW_KHZ, UM_LORA_SF, UM_LORA_CR,
                             UM_LORA_SYNC_WORD, UM_LORA_TX_POWER_DBM, 8, UM_SX1262_TCXO_VOLTAGE, false);
 #if defined(UM_BOARD_SENSECAP_D1L)
@@ -113,10 +119,13 @@ bool LoRaTransport::begin() {
 #if defined(UM_LORA_PIN_PA_TX_EN)
     // Front end TX path: RadioLib sets this pin HIGH while transmitting, LOW while receiving
     _radio->setRfSwitchPins(RADIOLIB_NC, paTxPin);
-#elif defined(UM_LORA_PIN_RXEN)
-    // RF switch receive side: RadioLib sets this pin HIGH while receiving; DIO2 drives the transmit side
-    _radio->setRfSwitchPins(UM_LORA_PIN_RXEN, RADIOLIB_NC);
 #endif
+    // begin() leaves the over-current protection at 60 mA: too little for the PA at full power (22 dBm needs ~120 mA),
+    // the output then stays far below the setting. 140 mA is the SX1262's maximum, as other LoRa firmware sets it.
+    _radio->setCurrentLimit(140);
+    _radio->setRxBoostedGainMode(true);   // ~2 dB better sensitivity for a few mA more in receive
+    UM_DEBUG_PRINTF("[LORA] SX1262 %d dBm, current limit %.0f mA, RX boosted gain on\n", (int)UM_LORA_TX_POWER_DBM,
+                    _radio->getCurrentLimit());
     _radio->setDio1Action(onDioIsr);
   }
 #elif defined(UM_LORA_CHIP_LR1121)
@@ -178,7 +187,13 @@ bool LoRaTransport::sendPacket(const uint8_t* data, size_t len, const uint8_t* d
   }
 
   uint32_t t0 = millis();
+#if defined(UM_LORA_CHIP_SX1262) && defined(UM_LORA_PIN_RXEN) && !defined(UM_LORA_PIN_PA_TX_EN)
+  digitalWrite(UM_LORA_PIN_RXEN, LOW);    // receive side off, DIO2 switches the transmit side on
   int state = _radio->transmit(const_cast<uint8_t*>(data), len);
+  digitalWrite(UM_LORA_PIN_RXEN, HIGH);
+#else
+  int state = _radio->transmit(const_cast<uint8_t*>(data), len);
+#endif
   uint32_t elapsed = millis() - t0;
   _lastTxAirtimeMs = (elapsed > 0) ? elapsed : DutyCycleTracker::estimateAirtimeMs(len, UM_LORA_SF, UM_LORA_BW_KHZ);
 

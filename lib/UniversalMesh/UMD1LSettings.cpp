@@ -525,6 +525,10 @@ void UMD1LDisplay::settingsTick() {
 }
 
 void UMD1LDisplay::doConfirmed(Confirm c) {
+  if (c == CONFIRM_RPT_REBOOT || c == CONFIRM_RPT_DFU) {
+    sendRepeaterAdmin(c == CONFIRM_RPT_DFU ? UM_ADMIN_OP_DFU_BLE : UM_ADMIN_OP_REBOOT);
+    return;
+  }
   if (c == CONFIRM_SETUPAP) {
     Preferences p;
     if (p.begin("umd1l", false)) {

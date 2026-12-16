@@ -158,7 +158,7 @@ UMD1LDisplay::UMD1LDisplay()
     _touchX(0), _touchY(0), _touchDownMs(0), _lastTouchPollMs(0),
     _brightStep(2), _timeoutStep(1),
     _edit(EDIT_NONE), _shift(false),
-    _chan(0), _unreadMask(0), _lastChatId(0), _ack112(0), _pickerOpen(false), _wijkOpen(false), _wijkPageView(false), _pageAskMs(0), _pageSeenVer(0), _confirm(CONFIRM_NONE),
+    _chan(0), _unreadMask(0), _lastChatId(0), _ack112(0), _pickerOpen(false), _wijkOpen(false), _wijkPageView(false), _pageAskMs(0), _pageSeenVer(0), _adminOp(0), _confirm(CONFIRM_NONE),
     _noticeMs(0), _sub(SUB_NONE), _scanning(false), _netCount(0) {
   _editBuf[0] = '\0';
   _chatText[0] = '\0';
@@ -466,12 +466,22 @@ void UMD1LDisplay::keyTap(char key) {
 void UMD1LDisplay::drawConfirm(int y0, int y1) {
   gCanvas->fillRect(0, y0, W, y1 - y0, C_PAGE);
   bool red = (_confirm == CONFIRM_112);
+  bool rpt = (_confirm == CONFIRM_RPT_REBOOT || _confirm == CONFIRM_RPT_DFU);
+  char rptName[24] = "this repeater";
+  if (rpt && _mesh) {
+    const UMWijkEntry* e = _mesh->wijkDirectory().find(_wijkSel);
+    if (e && e->wijkName[0]) snprintf(rptName, sizeof rptName, "%s", e->wijkName);
+  }
   int top = y0 + 16, h = y1 - y0 - 32;
   card(16, top, W - 32, h, red ? C_DARKRED : C_CARD, red ? C_RED : C_LINE);
   gCanvas->setTextDatum(textdatum_t::top_center);
   gCanvas->setFont(&fonts::FreeSansBold18pt7b);
   gCanvas->setTextColor(C_WHITE);
-  const char* title = red ? "112 EMERGENCY" : (_confirm == CONFIRM_RESTART) ? "Restart now?" : "Setup mode?";
+  const char* title = red ? "112 EMERGENCY"
+                    : (_confirm == CONFIRM_RESTART)    ? "Restart now?"
+                    : (_confirm == CONFIRM_RPT_REBOOT) ? "Reboot repeater?"
+                    : (_confirm == CONFIRM_RPT_DFU)    ? "Bluetooth update?"
+                                                       : "Setup mode?";
   gCanvas->drawString(title, W / 2, top + 18);
   gCanvas->setFont(&fonts::FreeSans12pt7b);
   gCanvas->setTextColor(red ? C_ONBLUE : C_SOFT);
@@ -483,6 +493,21 @@ void UMD1LDisplay::drawConfirm(int y0, int y1) {
     int n = wrapText(_chatText, W - 80, lines, 3);
     gCanvas->setTextColor(C_WHITE);
     for (int i = 0; i < n; i++) gCanvas->drawString(lines[i], W / 2, top + 134 + i * 28);
+  } else if (_confirm == CONFIRM_RPT_REBOOT) {
+    gCanvas->setTextColor(C_TEXT);
+    gCanvas->drawString(rptName, W / 2, top + 66);
+    gCanvas->setTextColor(C_SOFT);
+    gCanvas->drawString("restarts over LoRa (signed", W / 2, top + 100);
+    gCanvas->drawString("with the admin key).", W / 2, top + 126);
+  } else if (_confirm == CONFIRM_RPT_DFU) {
+    gCanvas->setTextColor(C_TEXT);
+    gCanvas->drawString(rptName, W / 2, top + 66);
+    gCanvas->setTextColor(C_ORANGE);
+    gCanvas->drawString("stops relaying and waits for", W / 2, top + 100);
+    gCanvas->drawString("a Bluetooth update from anyone", W / 2, top + 126);
+    gCanvas->drawString("nearby, until power-cycled.", W / 2, top + 152);
+    gCanvas->setTextColor(C_SOFT);
+    if (top + 212 < top + h - 72) gCanvas->drawString("Only with the DFU app ready.", W / 2, top + 186);   // not with the 112 banner
   } else if (_confirm == CONFIRM_RESTART) {
     gCanvas->drawString("The new settings apply", W / 2, top + 66);
     gCanvas->drawString("after a restart.", W / 2, top + 92);
@@ -492,8 +517,12 @@ void UMD1LDisplay::drawConfirm(int y0, int y1) {
   }
   int by = top + h - 72, bw = (W - 32 - 48) / 2;
   button(32, by, bw, 56, "Cancel", C_LINE, C_TEXT);
-  button(48 + bw, by, bw, 56, red ? "SEND 112" : (_confirm == CONFIRM_RESTART) ? "Restart" : "Setup",
-         red ? C_RED : C_ACCENT);
+  const char* ok = red ? "SEND 112"
+                 : (_confirm == CONFIRM_RESTART)    ? "Restart"
+                 : (_confirm == CONFIRM_RPT_REBOOT) ? "Reboot"
+                 : (_confirm == CONFIRM_RPT_DFU)    ? "Start DFU"
+                                                    : "Setup";
+  button(48 + bw, by, bw, 56, ok, red ? C_RED : (_confirm == CONFIRM_RPT_DFU) ? C_ORANGE : C_ACCENT);
 }
 
 void UMD1LDisplay::confirmTap(int x, int y) {

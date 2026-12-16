@@ -1,7 +1,10 @@
 // SenseCAP D1L screen: the Wijks tab's taps and the detail page of one Wijk. Tapping a row opens it: the full
 // Wijk MAC, the route (direct or via which Wijk), role and LoRa band, signal, clients, position, distance and
-// direction from this Wijk, discovery answers and last seen, with "Chat to this Wijk" and "Page". Page asks that
+// direction from this Wijk, discovery answers and last seen, with "Chat to this Wijk" and "Status". Status asks that
 // Wijk for its status page over LoRa (UniversalMesh::requestWijkPage) and shows the answer when it arrives.
+// A WTW repeater also gets "Reboot" and "DFU": after the confirm screen a signed admin command goes out
+// (UniversalMesh::sendWijkAdmin, needs the admin key from the web Config) and the page view shows the repeater's
+// confirmation ("... accepted"), which comes back as a status page.
 #include "UMD1LDisplay.h"
 
 #if defined(ESP32) && defined(UM_FEATURE_DISPLAY) && defined(UM_BOARD_SENSECAP_D1L)
@@ -17,6 +20,8 @@ namespace {
 constexpr int BACK_W = 96;
 constexpr int ITEM_H = 27;
 constexpr int BTN_H = 50;
+constexpr int ADM_H = 40;      // the repeater's Reboot / DFU row
+constexpr int RPT_ITEM_H = 24; // lines a bit closer on a repeater's page, to make room for that row
 
 const char* roleName(uint8_t r) {
   switch (r) {
@@ -96,8 +101,9 @@ void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
     card(12, y0 + 52, W - 24, by - y0 - 60);
     if (page) drawPageText(page, y0 + 62, by - 34);
     char status[48];
-    if (waiting) snprintf(status, sizeof status, "Asking over LoRa...");
-    else if (!page) snprintf(status, sizeof status, "No answer: out of range, or no page");
+    if (waiting) snprintf(status, sizeof status, _adminOp ? "Sent, waiting for confirmation..." : "Asking over LoRa...");
+    else if (_adminOp && !fresh) snprintf(status, sizeof status, "No confirmation: out of range?");
+    else if (!page) snprintf(status, sizeof status, "No answer: out of range?");
     else {
       char a[16];
       ageText(age, a, sizeof a);
@@ -121,17 +127,20 @@ void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
   }
 
   int by = y1 - BTN_H - 8;
+  bool rpt = e->role == MESH_WTW_REPEATER;
+  int ay = by - ADM_H - 8;                         // the repeater's admin row, above Chat / Page
+  int ih = rpt ? RPT_ITEM_H : ITEM_H;
   int y = y0 + 56;
   auto item = [&](const char* k, const char* val, uint16_t color = C_TEXT) {
-    if (y + ITEM_H > by - 4) return;               // the 112 banner leaves less room
+    if (y + ih > (rpt ? ay : by) - 4) return;      // the 112 banner leaves less room
     gCanvas->setTextDatum(textdatum_t::middle_left);
     gCanvas->setFont(&fonts::FreeSans9pt7b);
     gCanvas->setTextColor(C_SOFT);
-    gCanvas->drawString(k, 20, y + ITEM_H / 2);
+    gCanvas->drawString(k, 20, y + ih / 2);
     gCanvas->setFont(&fonts::FreeSansBold9pt7b);
     gCanvas->setTextColor(color);
-    gCanvas->drawString(val, 140, y + ITEM_H / 2);
-    y += ITEM_H;
+    gCanvas->drawString(val, 140, y + ih / 2);
+    y += ih;
   };
 
   item("Wijk MAC", mac);
@@ -153,8 +162,10 @@ void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
   else snprintf(v, sizeof v, "-");
   item("Signal", v);
 
-  snprintf(v, sizeof v, "%u", (unsigned)e->clientCount);
-  item("Clients", v);
+  if (!rpt) {                                       // a repeater has no clients
+    snprintf(v, sizeof v, "%u", (unsigned)e->clientCount);
+    item("Clients", v);
+  }
 
   float lat = e->latitude(), lon = e->longitude();
   if (hasPosition(lat, lon)) snprintf(v, sizeof v, "%.5f, %.5f", lat, lon);
@@ -174,8 +185,10 @@ void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
   }
   item("Distance", v, C_ACCENT);
 
-  snprintf(v, sizeof v, "%lu", (unsigned long)e->responseCount);
-  item("Answers", v);
+  if (!rpt) {
+    snprintf(v, sizeof v, "%lu", (unsigned long)e->responseCount);
+    item("Answers", v);
+  }
 
   ageText(millis() - e->lastSeenMs, v, sizeof v);
   strncat(v, " ago", sizeof v - strlen(v) - 1);
@@ -183,13 +196,32 @@ void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
 
   int bw = (W - 36) / 2;
   button(12, by, bw, BTN_H, "Chat to this Wijk", C_ACCENT);
-  button(24 + bw, by, bw, BTN_H, "Page", C_LINE, C_TEXT);
+  button(24 + bw, by, bw, BTN_H, "Status", C_LINE, C_TEXT);
+  if (rpt) {
+    bool key = _mesh && _mesh->hasAdminKey();
+    button(12, ay, bw, ADM_H, "Reboot", C_LINE, key ? C_TEXT : C_SOFT);
+    button(24 + bw, ay, bw, ADM_H, "DFU (Bluetooth)", C_LINE, key ? C_ORANGE : C_SOFT);
+  }
   if (noticeShown()) {
     gCanvas->setTextDatum(textdatum_t::middle_right);
     gCanvas->setFont(&fonts::FreeSansBold9pt7b);
     gCanvas->setTextColor(C_GREEN);
     gCanvas->drawString(_notice, W - 16, y0 + 26);
   }
+}
+
+void UMD1LDisplay::sendRepeaterAdmin(uint8_t op) {
+  if (!_mesh) return;
+  UniversalMesh::AdminSendResult r = _mesh->sendWijkAdmin(_wijkSel, op);
+  if (r != UniversalMesh::ADMIN_SENT) {
+    notice(r == UniversalMesh::ADMIN_NO_KEY    ? "No admin key (web Config)"
+           : r == UniversalMesh::ADMIN_NO_TIME ? "Clock not set yet (NTP)"
+                                               : "Not sent (duty cycle?)");
+    return;
+  }
+  _adminOp = op;                                   // the confirmation comes back as a status page
+  _wijkPageView = true;
+  _pageAskMs = millis();
 }
 
 void UMD1LDisplay::wijksTap(int x, int y) {
@@ -204,11 +236,24 @@ void UMD1LDisplay::wijksTap(int x, int y) {
     if (inside(x, y, 12, _y0 + 8, BACK_W, 36)) {
       if (_wijkPageView) _wijkPageView = false;
       else _wijkOpen = false;
+      _adminOp = 0;
       return;
     }
     int by = y1 - BTN_H - 8, bw = (W - 36) / 2;
+    const UMWijkEntry* sel = _mesh ? _mesh->wijkDirectory().find(_wijkSel) : nullptr;
+    int ay = by - ADM_H - 8;
+    if (!_wijkPageView && sel && sel->valid && sel->role == MESH_WTW_REPEATER &&
+        (inside(x, y, 12, ay, bw, ADM_H) || inside(x, y, 24 + bw, ay, bw, ADM_H))) {
+      if (!_mesh->hasAdminKey()) {
+        notice("Set the admin key (web)");
+        return;
+      }
+      _confirm = inside(x, y, 12, ay, bw, ADM_H) ? CONFIRM_RPT_REBOOT : CONFIRM_RPT_DFU;
+      return;
+    }
     if (inside(x, y, 24 + bw, by, bw, BTN_H)) {   // Page / Ask again
       if (_wijkPageView && _pageAskMs && millis() - _pageAskMs < 20000) return;   // still waiting
+      _adminOp = 0;
       bool ok = _mesh && _mesh->requestWijkPage(_wijkSel);
       _wijkPageView = true;
       _pageAskMs = ok ? millis() : 0;
@@ -247,6 +292,7 @@ void UMD1LDisplay::wijksTap(int x, int y) {
       _wijkOpen = true;
       _wijkPageView = false;
       _pageAskMs = 0;
+      _adminOp = 0;
       return;
     }
     row++;

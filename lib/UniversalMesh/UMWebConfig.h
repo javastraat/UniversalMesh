@@ -95,7 +95,7 @@ class UMWebConfig {
     void setClientDirectory(const ClientDirectory* dir) { _clientDir = dir; }
     void setDiscoverHandler(UMWebDiscoverHandler handler) { _discoverHandler = handler; }
     void setRegisterWijkHandler(UMWebRegisterWijkHandler handler) { _registerWijkHandler = handler; }
-    // Both set: the Known Wijk Routes table gets a Page button per Wijk
+    // Both set: the Known Wijk Routes table gets a Status button per Wijk (the Wijk status page)
     void setPageHandlers(UMWebPageRequestHandler request, UMWebPageGetHandler get) {
       _pageRequestHandler = request;
       _pageGetHandler = get;

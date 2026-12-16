@@ -6,7 +6,7 @@
 //     discovery request, and it learns direct and 2..3-hop routes from the beacons it hears. So the other Wijks see it
 //     in their Wijk list and route "via" it.
 //   - it answers a Wijk status page request (UM_PAYLOAD_WIJK_PAGE_REQ) with a short text page: name, uptime, battery,
-//     counters, duty cycle and the Wijks it hears (the D1L shows it on the Wijk detail page, "Page").
+//     counters, duty cycle and the Wijks it hears (the D1L and the web page show it with "Status").
 //   - it takes signed admin commands (UM_PAYLOAD_WIJK_ADMIN, UMAdmin.h) from a Wijk's web page: reboot, or restart
 //     into the bootloader's Bluetooth update mode, so a repeater on a roof can be updated without fetching it. Only
 //     with an admin key set ("set adminkey ..."), the same passphrase as in the sending Wijk's Config; it confirms

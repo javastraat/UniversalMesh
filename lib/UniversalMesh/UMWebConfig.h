@@ -97,6 +97,11 @@ class UMWebConfig {
                         const uint8_t targetClientMac[6],
                         const char* text, bool outgoing, bool emergency112 = false);
 
+    // Read access to the chat log (also shown on a device screen): 0 = oldest
+    size_t chatCount() const { return _chatCount; }
+    const UMChatMessage* chatAt(size_t index) const;
+    uint32_t chatLastId() const { return _nextChatId - 1; }
+
     void stop();
     void update();
 

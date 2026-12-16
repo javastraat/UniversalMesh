@@ -96,6 +96,17 @@ static bool handleGatewayChatSend(const char* channelId,
   return ok;
 }
 
+#if defined(UM_FEATURE_DISPLAY) && defined(UM_BOARD_SENSECAP_D1L)
+// Chat from the D1L's screen: same path as the web chat, and into the same log
+static bool d1lChatSend(const uint8_t targetWijk[6], const uint8_t targetClient[6], const char* text) {
+  bool ok = handleGatewayChatSend(UM_CHANNEL_1_NAME, targetWijk, targetClient, text, false);
+  String logged = ok ? String(text) : String("[TX FAILED] ") + text;
+  webConfig.addChatMessage(UM_CHANNEL_1_NAME, "LOCAL", gateway.mesh().localMac(), targetWijk, targetClient,
+                           logged.c_str(), true, false);
+  return ok;
+}
+#endif
+
 static bool handleGatewayDiscover() {
   return gateway.mesh().triggerWijkDiscovery();
 }
@@ -170,6 +181,9 @@ void setup() {
   statusDisplay.begin();
 #if defined(UM_BOARD_SENSECAP_D1L)
   statusDisplay.setMesh(&gateway.mesh());
+#if defined(UM_FEATURE_WEBCONFIG)
+  statusDisplay.setChat(&webConfig, d1lChatSend);
+#endif
 #endif
   refreshGatewayDisplay(false, true);
 #endif

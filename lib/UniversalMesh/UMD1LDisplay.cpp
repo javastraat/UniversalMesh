@@ -6,6 +6,10 @@
 #include "SenseCapD1L.h"
 #include "UniversalMesh.h"
 #include "WijkDirectory.h"
+#include "ClientDirectory.h"
+#if defined(UM_FEATURE_WEBCONFIG)
+  #include "UMWebConfig.h"
+#endif
 
 #define LGFX_USE_V1
 #include <LovyanGFX.hpp>      // drawing only: sprites and fonts
@@ -166,6 +170,18 @@ constexpr int HEADER_H = 76;
 constexpr int TABS_H = 64;
 constexpr uint8_t TOUCH_ADDR = 0x48;
 
+// Chat page
+constexpr int TO_ROW_H = 52;            // "To: ..." row (keyboard closed)
+constexpr int INPUT_H = 56;             // text field + Send
+constexpr int KB_ROWS = 4, KB_COLS = 10, KB_KEY_W = 480 / 10, KB_KEY_H = 50;
+constexpr int KB_H = KB_ROWS * KB_KEY_H, KB_Y = 480 - KB_H;
+constexpr int PICK_ROW_H = 50;
+
+// 4 rows of 10: digits (shift: punctuation), qwerty, asdf + backspace, shift + zxcvbnm + space + OK.
+// Shift is one-shot.
+const char* const KB_LOWER[KB_ROWS] = { "1234567890", "qwertyuiop", "asdfghjkl\b", "\x01zxcvbnm \r" };
+const char* const KB_UPPER[KB_ROWS] = { "!?.,:;-'@/", "QWERTYUIOP", "ASDFGHJKL\b", "\x01ZXCVBNM \r" };
+
 // Colours (dark theme)
 constexpr uint16_t rgb(uint32_t c) {
   return (uint16_t)(((c >> 8) & 0xF800) | ((c >> 5) & 0x07E0) | ((c >> 3) & 0x001F));
@@ -219,9 +235,17 @@ void ageText(uint32_t ms, char* out, size_t n) {
 // ---------------------------------------------------------------------------------------------------------
 
 UMD1LDisplay::UMD1LDisplay()
-  : _mesh(nullptr), _ok(false), _on(false), _splash(false), _splashMs(0), _wakeMs(0),
+  : _mesh(nullptr), _chatLog(nullptr), _chatSend(nullptr), _ok(false), _on(false), _splash(false), _splashMs(0), _wakeMs(0),
     _lastDrawMs(0), _lastHash(0), _last112(0), _page(PAGE_STATUS), _btnWasDown(false),
-    _touchOk(false), _touchDown(false), _swallowTouch(false), _touchX(0), _touchY(0), _lastTouchPollMs(0) {}
+    _touchOk(false), _touchDown(false), _swallowTouch(false), _touchX(0), _touchY(0), _lastTouchPollMs(0),
+    _y0(HEADER_H), _kbOpen(false), _shift(false), _pickerOpen(false), _unread(false), _lastChatId(0),
+    _inputLen(0), _noticeMs(0) {
+  _input[0] = '\0';
+  _notice[0] = '\0';
+  memset(&_target, 0, sizeof _target);
+  memset(_target.client, 0xFF, 6);
+  strncpy(_target.label, "This Wijk (local)", sizeof _target.label - 1);
+}
 
 void UMD1LDisplay::backlight(uint8_t level) {
   static bool attached = false;
@@ -334,7 +358,13 @@ void UMD1LDisplay::pollInput(uint32_t now) {
     if (!_on) wake();
     else {
       _wakeMs = now;
-      _page = (_page + 1) % PAGE_COUNT;
+      if (_kbOpen || _pickerOpen) {          // back: close the keyboard or the picker
+        _kbOpen = false;
+        _pickerOpen = false;
+      } else {
+        _page = (_page + 1) % PAGE_COUNT;
+        if (_page == PAGE_CHAT) _unread = false;
+      }
       _lastHash = 0;
     }
   }
@@ -357,12 +387,109 @@ void UMD1LDisplay::pollInput(uint32_t now) {
 }
 
 void UMD1LDisplay::onTap(int x, int y) {
+  _lastHash = 0;
+  if (_page == PAGE_CHAT && _kbOpen) {          // no tabs while typing
+    if (y >= KB_Y) keyTap(x, y);
+    else chatTap(x, y);
+    return;
+  }
   if (y >= H - TABS_H) {
-    uint8_t p = (uint8_t)(x * PAGE_COUNT / W);
-    if (p != _page) {
-      _page = p;
-      _lastHash = 0;
-    }
+    _pickerOpen = false;
+    _page = (uint8_t)(x * PAGE_COUNT / W);
+    if (_page == PAGE_CHAT) _unread = false;
+    return;
+  }
+  if (_page == PAGE_CHAT) chatTap(x, y);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Chat
+// ---------------------------------------------------------------------------------------------------------
+
+// Who a message can go to: this Wijk, each Wijk heard (all of it), each client registered here
+int UMD1LDisplay::buildTargets(Target* out, int max) const {
+  int n = 0;
+  char mac[9];
+  Target& local = out[n++];
+  memset(local.wijk, 0, 6);
+  memset(local.client, 0xFF, 6);
+  snprintf(local.label, sizeof local.label, "This Wijk (local)");
+  if (!_mesh) return n;
+  const WijkDirectory& wd = _mesh->wijkDirectory();
+  for (size_t i = 0; i < wd.count() && n < max; i++) {
+    const UMWijkEntry* e = wd.at(i);
+    if (!e || !e->valid) continue;
+    Target& t = out[n++];
+    memcpy(t.wijk, e->wijkMac, 6);
+    memset(t.client, 0xFF, 6);
+    shortMac(e->wijkMac, mac);
+    snprintf(t.label, sizeof t.label, "Wijk %s (%s)", e->wijkName[0] ? e->wijkName : mac, mac);
+  }
+  const ClientDirectory& cd = _mesh->clientDirectory();
+  for (size_t i = 0; i < cd.count() && n < max; i++) {
+    const UMClientEntry* c = cd.at(i);
+    if (!c || !c->valid) continue;
+    Target& t = out[n++];
+    memset(t.wijk, 0, 6);
+    memcpy(t.client, c->clientMac, 6);
+    shortMac(c->clientMac, mac);
+    snprintf(t.label, sizeof t.label, "%s (%s) here", c->nodeName[0] ? c->nodeName : "Client", mac);
+  }
+  return n;
+}
+
+void UMD1LDisplay::chatTap(int x, int y) {
+  int y1 = H - TABS_H;
+  if (_pickerOpen) {
+    Target list[MAX_TARGETS];
+    int n = buildTargets(list, MAX_TARGETS);
+    int row = (y - (_y0 + 44)) / PICK_ROW_H;
+    if (y >= _y0 + 44 && row >= 0 && row < n) _target = list[row];
+    _pickerOpen = false;                       // a tap anywhere else cancels
+    return;
+  }
+  int inputTop = _kbOpen ? KB_Y - INPUT_H : y1 - INPUT_H;
+  if (y >= inputTop && y < inputTop + INPUT_H) {
+    if (x >= W - 100) sendInput();             // Send
+    else _kbOpen = true;                       // the text field
+    return;
+  }
+  if (_kbOpen) {                               // a tap above the field closes the keyboard
+    _kbOpen = false;
+    return;
+  }
+  if (y >= _y0 && y < _y0 + TO_ROW_H) _pickerOpen = true;
+}
+
+void UMD1LDisplay::keyTap(int x, int y) {
+  int row = (y - KB_Y) / KB_KEY_H, col = x / KB_KEY_W;
+  if (row < 0 || row >= KB_ROWS || col < 0 || col >= KB_COLS) return;
+  char c = (_shift ? KB_UPPER : KB_LOWER)[row][col];
+  if (c == '\x01') { _shift = !_shift; return; }
+  if (c == '\r') { sendInput(); return; }
+  if (c == '\b') {
+    if (_inputLen > 0) _input[--_inputLen] = '\0';
+    return;
+  }
+  if (_inputLen < INPUT_MAX) {
+    _input[_inputLen++] = c;
+    _input[_inputLen] = '\0';
+  }
+  _shift = false;
+}
+
+void UMD1LDisplay::sendInput() {
+  if (_inputLen == 0) {
+    _kbOpen = true;
+    return;
+  }
+  bool ok = _chatSend ? _chatSend(_target.wijk, _target.client, _input) : false;
+  snprintf(_notice, sizeof _notice, ok ? "Sent" : "Not sent");
+  _noticeMs = millis();
+  if (ok) {
+    _inputLen = 0;
+    _input[0] = '\0';
+    _kbOpen = false;
   }
 }
 
@@ -572,8 +699,206 @@ void UMD1LDisplay::drawSetupPage(const UMDisplayState& s, int y0, int y1) {
   }
 }
 
+// Up to maxLines lines of text that fit maxW pixels in the current font (words kept whole where possible)
+static int wrapText(const char* text, int maxW, char lines[][72], int maxLines) {
+  int n = 0;
+  const char* p = text;
+  while (*p && n < maxLines) {
+    while (*p == ' ') p++;
+    int len = 0, lastSpace = -1;
+    char buf[72];
+    while (p[len] && len < 71) {
+      buf[len] = p[len];
+      buf[len + 1] = '\0';
+      if (gCanvas->textWidth(buf) > maxW) break;
+      if (p[len] == ' ') lastSpace = len;
+      len++;
+    }
+    if (p[len] && lastSpace > 0) len = lastSpace;   // break at the last space
+    if (len == 0) len = 1;
+    memcpy(lines[n], p, len);
+    lines[n][len] = '\0';
+    if (n == maxLines - 1 && p[len]) {              // more than fits: end with dots
+      size_t l = strlen(lines[n]);
+      if (l > 3) strcpy(lines[n] + l - 3, "...");
+    }
+    n++;
+    p += len;
+  }
+  return n;
+}
+
+void UMD1LDisplay::drawChatPage(int y0, int y1) {
+  const int x0 = 12;
+  int inputTop = _kbOpen ? KB_Y - INPUT_H : y1 - INPUT_H;
+  int msgTop = _kbOpen ? y0 : y0 + TO_ROW_H;
+
+  // "To:" row (opens the picker)
+  if (!_kbOpen) {
+    card(x0, y0 + 6, W - 2 * x0, TO_ROW_H - 10);
+    gCanvas->setTextDatum(textdatum_t::middle_left);
+    gCanvas->setFont(&fonts::FreeSans9pt7b);
+    gCanvas->setTextColor(C_SOFT);
+    gCanvas->drawString("To", x0 + 14, y0 + TO_ROW_H / 2 + 1);
+    gCanvas->setFont(&fonts::FreeSansBold12pt7b);
+    gCanvas->setTextColor(C_TEXT);
+    gCanvas->drawString(_target.label, x0 + 50, y0 + TO_ROW_H / 2 + 1);
+    gCanvas->setTextDatum(textdatum_t::middle_right);
+    gCanvas->setTextColor(C_ACCENT);
+    gCanvas->drawString("change", W - x0 - 14, y0 + TO_ROW_H / 2 + 1);
+  }
+
+  // Messages, newest at the bottom
+  gCanvas->setClipRect(0, msgTop, W, inputTop - msgTop);
+  size_t count = 0;
+#if defined(UM_FEATURE_WEBCONFIG)
+  count = _chatLog ? _chatLog->chatCount() : 0;
+#endif
+  if (count == 0) {
+    gCanvas->setTextDatum(textdatum_t::middle_center);
+    gCanvas->setFont(&fonts::FreeSans12pt7b);
+    gCanvas->setTextColor(C_SOFT);
+    gCanvas->drawString("No messages yet", W / 2, (msgTop + inputTop) / 2);
+  }
+#if defined(UM_FEATURE_WEBCONFIG)
+  int y = inputTop - 8;
+  uint32_t nowSec = millis() / 1000UL;
+  for (size_t k = count; k-- > 0 && y > msgTop;) {
+    const UMChatMessage* m = _chatLog->chatAt(k);
+    if (!m) continue;
+    char lines[4][72];
+    gCanvas->setFont(&fonts::FreeSans12pt7b);
+    int n = wrapText(m->text, 330, lines, 4);
+    int textW = 0;
+    for (int i = 0; i < n; i++) textW = max(textW, (int)gCanvas->textWidth(lines[i]));
+
+    char meta[64], age[8], who[24];
+    ageText((nowSec - m->uptimeSec) * 1000UL, age, sizeof age);
+    if (m->outgoing) {
+      snprintf(meta, sizeof meta, "you  -  %s", age);
+    } else {
+      // sender: the name of its Wijk if known, else the end of its MAC
+      const char* sm = m->sender;
+      size_t sl = strlen(sm);
+      snprintf(who, sizeof who, "%s", sl > 8 ? sm + sl - 8 : sm);
+      const char* wijkName = nullptr;
+      uint8_t ow[6];
+      if (_mesh && m->originWijk[0] && umParseMacString(m->originWijk, ow)) {
+        const UMWijkEntry* e = _mesh->wijkDirectory().find(ow);
+        if (e && e->wijkName[0]) wijkName = e->wijkName;
+      }
+      if (wijkName) snprintf(meta, sizeof meta, "%s  -  %s  -  %s", who, wijkName, age);
+      else snprintf(meta, sizeof meta, "%s  -  %s", who, age);
+    }
+    gCanvas->setFont(&fonts::FreeSans9pt7b);
+    textW = max(textW, (int)gCanvas->textWidth(meta));
+
+    int bw = textW + 28, bh = 30 + n * 26;
+    int bx = m->outgoing ? W - x0 - bw : x0;
+    int by = y - bh;
+    uint16_t bg = m->emergency112 ? C_RED : m->outgoing ? C_ACCENT : C_CARD;
+    gCanvas->fillRoundRect(bx, by, bw, bh, 12, bg);
+    if (!m->outgoing && !m->emergency112) gCanvas->drawRoundRect(bx, by, bw, bh, 12, C_LINE);
+    gCanvas->setTextDatum(textdatum_t::top_left);
+    gCanvas->setTextColor(m->outgoing || m->emergency112 ? rgb(0xDCE8FF) : C_SOFT);
+    gCanvas->drawString(meta, bx + 14, by + 8);
+    gCanvas->setFont(&fonts::FreeSans12pt7b);
+    gCanvas->setTextColor(m->outgoing || m->emergency112 ? TFT_WHITE : C_TEXT);
+    for (int i = 0; i < n; i++) gCanvas->drawString(lines[i], bx + 14, by + 30 + i * 26);
+    y = by - 8;
+  }
+#endif
+  gCanvas->clearClipRect();
+
+  // Text field + Send
+  gCanvas->fillRect(0, inputTop, W, INPUT_H, C_CARD);
+  gCanvas->drawFastHLine(0, inputTop, W, C_LINE);
+  gCanvas->fillRoundRect(x0, inputTop + 8, W - 2 * x0 - 100, INPUT_H - 16, 10, C_PAGE);
+  gCanvas->drawRoundRect(x0, inputTop + 8, W - 2 * x0 - 100, INPUT_H - 16, 10, _kbOpen ? C_ACCENT : C_LINE);
+  gCanvas->setTextDatum(textdatum_t::middle_left);
+  gCanvas->setFont(&fonts::FreeSans12pt7b);
+  int fieldW = W - 2 * x0 - 100 - 24;
+  bool showNotice = _notice[0] && millis() - _noticeMs < 2500;
+  if (_inputLen) {
+    // the end of the text when it is longer than the field
+    const char* t = _input;
+    while (*t && gCanvas->textWidth(t) > fieldW - 12) t++;
+    gCanvas->setTextColor(C_TEXT);
+    gCanvas->drawString(t, x0 + 12, inputTop + INPUT_H / 2);
+    if (_kbOpen) {
+      int cx = x0 + 12 + gCanvas->textWidth(t) + 2;
+      gCanvas->fillRect(cx, inputTop + 18, 2, INPUT_H - 36, C_ACCENT);
+    }
+  } else {
+    gCanvas->setTextColor(showNotice ? C_GREEN : C_SOFT);
+    if (showNotice) gCanvas->drawString(_notice, x0 + 12, inputTop + INPUT_H / 2);
+    else if (_kbOpen) {
+      char ph[64];
+      snprintf(ph, sizeof ph, "To %s", _target.label);
+      gCanvas->setFont(&fonts::FreeSans9pt7b);
+      gCanvas->drawString(ph, x0 + 12, inputTop + INPUT_H / 2);
+    } else gCanvas->drawString("Type a message", x0 + 12, inputTop + INPUT_H / 2);
+  }
+  gCanvas->fillRoundRect(W - x0 - 88, inputTop + 8, 88, INPUT_H - 16, 10, _inputLen ? C_ACCENT : C_LINE);
+  gCanvas->setTextDatum(textdatum_t::middle_center);
+  gCanvas->setFont(&fonts::FreeSansBold12pt7b);
+  gCanvas->setTextColor(TFT_WHITE);
+  gCanvas->drawString("Send", W - x0 - 44, inputTop + INPUT_H / 2);
+}
+
+void UMD1LDisplay::drawPicker(int y0, int y1) {
+  gCanvas->fillRect(0, y0, W, y1 - y0, C_PAGE);
+  gCanvas->setTextDatum(textdatum_t::top_left);
+  gCanvas->setFont(&fonts::FreeSansBold12pt7b);
+  gCanvas->setTextColor(C_TEXT);
+  gCanvas->drawString("Send to", 24, y0 + 12);
+  Target list[MAX_TARGETS];
+  int n = buildTargets(list, MAX_TARGETS);
+  int y = y0 + 44;
+  for (int i = 0; i < n && y + PICK_ROW_H <= y1; i++, y += PICK_ROW_H) {
+    bool sel = memcmp(list[i].wijk, _target.wijk, 6) == 0 && memcmp(list[i].client, _target.client, 6) == 0;
+    gCanvas->fillRoundRect(12, y + 3, W - 24, PICK_ROW_H - 6, 10, sel ? C_ACCENT : C_CARD);
+    gCanvas->setTextDatum(textdatum_t::middle_left);
+    gCanvas->setFont(&fonts::FreeSans12pt7b);
+    gCanvas->setTextColor(sel ? TFT_WHITE : C_TEXT);
+    gCanvas->drawString(list[i].label, 28, y + PICK_ROW_H / 2);
+  }
+  if (n == 1) {
+    gCanvas->setTextDatum(textdatum_t::top_left);
+    gCanvas->setFont(&fonts::FreeSans9pt7b);
+    gCanvas->setTextColor(C_SOFT);
+    gCanvas->drawString("Other Wijks show up here once they are heard.", 24, y + 8);
+  }
+}
+
+void UMD1LDisplay::drawKeyboard() {
+  gCanvas->fillRect(0, KB_Y, W, KB_H, C_PAGE);
+  gCanvas->setTextDatum(textdatum_t::middle_center);
+  for (int r = 0; r < KB_ROWS; r++) {
+    for (int c = 0; c < KB_COLS; c++) {
+      char ch = (_shift ? KB_UPPER : KB_LOWER)[r][c];
+      char one[2] = { ch, 0 };
+      const char* label = one;
+      bool special = true;
+      switch (ch) {
+        case '\b':   label = "<-"; break;
+        case '\r':   label = "OK"; break;
+        case ' ':    label = "space"; break;
+        case '\x01': label = _shift ? "abc" : "ABC"; break;
+        default:     special = false;
+      }
+      int x = c * KB_KEY_W, y = KB_Y + r * KB_KEY_H;
+      uint16_t bg = (ch == '\r') ? C_ACCENT : (ch == '\x01' && _shift) ? C_ACCENT : special ? C_LINE : C_CARD;
+      gCanvas->fillRoundRect(x + 2, y + 3, KB_KEY_W - 4, KB_KEY_H - 6, 6, bg);
+      gCanvas->setFont(special ? &fonts::FreeSans9pt7b : &fonts::FreeSans12pt7b);
+      gCanvas->setTextColor(C_TEXT);
+      gCanvas->drawString(label, x + KB_KEY_W / 2, y + KB_KEY_H / 2);
+    }
+  }
+}
+
 void UMD1LDisplay::drawTabs() {
-  static const char* const NAMES[PAGE_COUNT] = { "Status", "Wijks" };
+  static const char* const NAMES[PAGE_COUNT] = { "Status", "Wijks", "Chat" };
   int y = H - TABS_H;
   gCanvas->fillRect(0, y, W, TABS_H, C_CARD);
   gCanvas->drawFastHLine(0, y, W, C_LINE);
@@ -585,6 +910,8 @@ void UMD1LDisplay::drawTabs() {
     if (active) gCanvas->fillRect(i * tw + 24, y + TABS_H - 6, tw - 48, 4, C_ACCENT);
     gCanvas->setTextColor(active ? C_TEXT : C_SOFT);
     gCanvas->drawString(NAMES[i], i * tw + tw / 2, y + TABS_H / 2 - 2);
+    if (i == PAGE_CHAT && _unread) gCanvas->fillCircle(i * tw + tw / 2 + gCanvas->textWidth(NAMES[i]) / 2 + 10,
+                                                        y + TABS_H / 2 - 10, 5, C_RED);
   }
 }
 
@@ -602,11 +929,16 @@ void UMD1LDisplay::drawFrame(const UMDisplayState& s) {
     gCanvas->drawString(buf, W / 2, y0 + 20);
     y0 += 40;
   }
+  _y0 = y0;
   int y1 = H - TABS_H;
+  bool typing = (_page == PAGE_CHAT && _kbOpen && !s.webConfigActive);
   if (s.webConfigActive) drawSetupPage(s, y0, y1);
   else if (_page == PAGE_WIJKS) drawWijksPage(y0, y1);
+  else if (_page == PAGE_CHAT && _pickerOpen) drawPicker(y0, y1);
+  else if (_page == PAGE_CHAT) drawChatPage(y0, y1);
   else drawStatusPage(s, y0, y1);
-  drawTabs();
+  if (typing) drawKeyboard();
+  else drawTabs();
 }
 
 uint32_t UMD1LDisplay::stateHash(const UMDisplayState& s) const {
@@ -616,7 +948,9 @@ uint32_t UMD1LDisplay::stateHash(const UMDisplayState& s) const {
   mix(_page); mix(s.webConfigActive); mix(s.apRemainSec); mix(s.wifiConnected); mix(s.mqttConnected);
   mix(s.clientCount); mix(s.wifiChannel); mix(s.emergency112Count); mix(s.emergencyBanner);
   mixStr(s.ipStr); mixStr(s.channelName);
-  if (_mesh) mix(_mesh->wijkDirectory().count());
+  if (_mesh) { mix(_mesh->wijkDirectory().count()); mix(_mesh->clientDirectory().count()); }
+  mix(_kbOpen); mix(_shift); mix(_pickerOpen); mix(_unread); mix(_lastChatId); mixStr(_input);
+  mixStr(_target.label); mix(_notice[0] && millis() - _noticeMs < 2500);
   return h;
 }
 
@@ -638,6 +972,18 @@ void UMD1LDisplay::render(const UMDisplayState& s, bool force) {
     wake();
   }
   if (s.webConfigActive) _wakeMs = now;
+#if defined(UM_FEATURE_WEBCONFIG)
+  // A new chat message wakes the screen; a red dot on the Chat tab until it is opened
+  if (_chatLog && _chatLog->chatLastId() != _lastChatId) {
+    _lastChatId = _chatLog->chatLastId();
+    const UMChatMessage* m = _chatLog->chatCount() ? _chatLog->chatAt(_chatLog->chatCount() - 1) : nullptr;
+    if (m && !m->outgoing) {
+      wake();
+      if (_page != PAGE_CHAT) _unread = true;
+    }
+  }
+#endif
+  if (_kbOpen) _wakeMs = now;   // no timeout while typing
   if (_on && UM_DISPLAY_TIMEOUT_S > 0 && now - _wakeMs > (uint32_t)UM_DISPLAY_TIMEOUT_S * 1000UL) setPower(false);
   if (!_on) return;
 

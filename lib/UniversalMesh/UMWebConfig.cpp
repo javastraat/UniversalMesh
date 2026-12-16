@@ -91,6 +91,12 @@ void UMWebConfig::addChatMessage(const char* channelId, const char* sender,
   }
 }
 
+const UMChatMessage* UMWebConfig::chatAt(size_t index) const {
+  if (index >= _chatCount) return nullptr;
+  size_t oldest = (_chatWriteIdx + CHAT_CAPACITY - _chatCount) % CHAT_CAPACITY;
+  return &_chatLog[(oldest + index) % CHAT_CAPACITY];
+}
+
 uint16_t UMWebConfig::remainingTimeoutSec() const {
   if (!_active || _timeoutMs == 0) return 0;
   uint32_t elapsed = millis() - _startedMs;

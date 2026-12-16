@@ -98,11 +98,13 @@ static bool handleGatewayChatSend(const char* channelId,
 
 #if defined(UM_FEATURE_DISPLAY) && defined(UM_BOARD_SENSECAP_D1L)
 // Chat from the D1L's screen: same path as the web chat, and into the same log
-static bool d1lChatSend(const uint8_t targetWijk[6], const uint8_t targetClient[6], const char* text) {
-  bool ok = handleGatewayChatSend(UM_CHANNEL_1_NAME, targetWijk, targetClient, text, false);
+static bool d1lChatSend(const char* channel, const uint8_t targetWijk[6], const uint8_t targetClient[6],
+                        const char* text, bool emergency) {
+  const char* ch = emergency ? UM_CHANNEL_112_NAME : channel;
+  bool ok = handleGatewayChatSend(ch, targetWijk, targetClient, text, emergency);
   String logged = ok ? String(text) : String("[TX FAILED] ") + text;
-  webConfig.addChatMessage(UM_CHANNEL_1_NAME, "LOCAL", gateway.mesh().localMac(), targetWijk, targetClient,
-                           logged.c_str(), true, false);
+  webConfig.addChatMessage(ch, "LOCAL", gateway.mesh().localMac(), targetWijk, targetClient,
+                           logged.c_str(), true, emergency);
   return ok;
 }
 #endif
@@ -184,6 +186,7 @@ void setup() {
 #if defined(UM_FEATURE_WEBCONFIG)
   statusDisplay.setChat(&webConfig, d1lChatSend);
 #endif
+  statusDisplay.setConfig(&umConfig);
 #endif
   refreshGatewayDisplay(false, true);
 #endif
@@ -196,7 +199,11 @@ void setup() {
   webConfig.setDiscoverHandler(handleGatewayDiscover);
   gateway.onV2Message(onGatewayV2Rx);
 
-  if (webConfig.checkBootButtonTrigger()) {
+  bool setupAp = webConfig.checkBootButtonTrigger();
+#if defined(UM_FEATURE_DISPLAY) && defined(UM_BOARD_SENSECAP_D1L)
+  setupAp = setupAp || UMD1LDisplay::takeSetupApRequest();   // Settings > Info > Setup mode
+#endif
+  if (setupAp) {
     webConfig.begin(umConfig, 0);
     refreshGatewayDisplay(true, true);
     while (webConfig.isActive()) {

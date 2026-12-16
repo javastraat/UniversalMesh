@@ -49,6 +49,9 @@ struct UMDisplayState {
   bool        emergencyBanner;
 };
 
+// The SenseCAP D1L has its own screen driver (UMD1LDisplay.h) with the same interface
+#if !defined(UM_BOARD_SENSECAP_D1L)
+
 /**
  * @brief Lightweight zero-external-dependency status display driver.
  *        Auto-probes I2C SSD1306 OLED (TTGO LoRa32 V1/V2.1, T-Beam, Heltec V2/V3)
@@ -106,6 +109,8 @@ class UMStatusDisplay {
 
     static uint32_t computeStateHash(const UMDisplayState& s, uint8_t phase);
 };
+
+#endif // !UM_BOARD_SENSECAP_D1L
 
 #endif // ESP32 && UM_FEATURE_DISPLAY
 #endif // UM_STATUS_DISPLAY_H

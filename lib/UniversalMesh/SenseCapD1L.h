@@ -30,6 +30,11 @@ constexpr int TFT_BACKLIGHT = 45;
 constexpr int USER_BUTTON = 38;
 constexpr float TCXO_VOLTAGE = 2.4f;
 
+// The I2C bus is shared by the expander (LoRa task) and the touch controller (screen): hold this lock around
+// every transaction. Recursive.
+void i2cLock();
+void i2cUnlock();
+
 // I2C and the expander; keeps the screen's chip select high (it shares the SPI pins). Before the radio starts.
 bool begin();
 

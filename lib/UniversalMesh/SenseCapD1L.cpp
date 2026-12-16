@@ -2,14 +2,34 @@
 
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX) && defined(UM_BOARD_SENSECAP_D1L)
 #include <Wire.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 namespace umd1l {
+
+// --- one I2C bus for the expander (LoRa task) and the touch controller (screen, main loop) ---
+static SemaphoreHandle_t i2cMutex = nullptr;
+
+void i2cLock() {
+  if (!i2cMutex) i2cMutex = xSemaphoreCreateRecursiveMutex(); // first call comes from setup(), before any task
+  xSemaphoreTakeRecursive(i2cMutex, portMAX_DELAY);
+}
+
+void i2cUnlock() {
+  if (i2cMutex) xSemaphoreGiveRecursive(i2cMutex);
+}
+
+struct I2CGuard {
+  I2CGuard() { i2cLock(); }
+  ~I2CGuard() { i2cUnlock(); }
+};
 
 // --- TCA9535-family 16-bit I2C expander: registers 0/1 input, 2/3 output, 6/7 direction (1 = input) ---
 static uint16_t outReg = 0xFFFF, dirReg = 0xFFFF; // power-on state: all inputs, outputs latched high
 static bool expanderOk = false;
 
 static void write16(uint8_t reg, uint16_t v) {
+  I2CGuard g;
   Wire.beginTransmission(EXPANDER_ADDR);
   Wire.write(reg);
   Wire.write((uint8_t)(v & 0xFF));
@@ -18,6 +38,7 @@ static void write16(uint8_t reg, uint16_t v) {
 }
 
 static uint16_t read16(uint8_t reg) { // reading the inputs also releases the INT line
+  I2CGuard g;
   Wire.beginTransmission(EXPANDER_ADDR);
   Wire.write(reg);
   if (Wire.endTransmission(false) != 0) return 0;
@@ -46,6 +67,7 @@ bool begin() {
   static bool done = false;
   if (done) return expanderOk;
   done = true;
+  I2CGuard g;
   Wire.begin(I2C_SDA, I2C_SCL, 400000);
   Wire.beginTransmission(EXPANDER_ADDR);
   expanderOk = Wire.endTransmission() == 0;

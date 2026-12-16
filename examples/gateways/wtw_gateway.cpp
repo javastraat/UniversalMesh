@@ -11,7 +11,9 @@
   #include "CompanionProtocol.h"
 #endif
 
-#if defined(UM_FEATURE_DISPLAY)
+#if defined(UM_FEATURE_DISPLAY) && defined(UM_BOARD_SENSECAP_D1L)
+  #include "UMD1LDisplay.h"
+#elif defined(UM_FEATURE_DISPLAY)
   #include "UMStatusDisplay.h"
 #endif
 
@@ -32,7 +34,9 @@ UMWebConfig              webConfig;
 UMCompanionBridge        companion;
 #endif
 
-#if defined(UM_FEATURE_DISPLAY)
+#if defined(UM_FEATURE_DISPLAY) && defined(UM_BOARD_SENSECAP_D1L)
+UMD1LDisplay             statusDisplay;
+#elif defined(UM_FEATURE_DISPLAY)
 UMStatusDisplay          statusDisplay;
 #endif
 
@@ -164,6 +168,9 @@ void setup() {
 
 #if defined(UM_FEATURE_DISPLAY)
   statusDisplay.begin();
+#if defined(UM_BOARD_SENSECAP_D1L)
+  statusDisplay.setMesh(&gateway.mesh());
+#endif
   refreshGatewayDisplay(false, true);
 #endif
 

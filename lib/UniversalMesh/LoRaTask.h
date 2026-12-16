@@ -11,6 +11,16 @@
   #include "LoRaTransport.h"
   #include "WTWRouter.h"
 
+// Stack of the LoRa task in bytes. Boards whose radio pins sit on an I2C expander (SenseCAP D1L) need more:
+// every RadioLib pin access runs an I2C transaction inside the task.
+#ifndef UM_LORA_TASK_STACK
+  #if defined(UM_BOARD_SENSECAP_D1L)
+    #define UM_LORA_TASK_STACK 8192
+  #else
+    #define UM_LORA_TASK_STACK 4096
+  #endif
+#endif
+
 /**
  * @brief Decouples blocking LoRa SPI/TX airtime onto a dedicated FreeRTOS task,
  *        communicating with the ESP-NOW core via thread-safe WTWRouter queues.
@@ -20,7 +30,7 @@ class LoRaTaskRunner {
     LoRaTaskRunner();
     ~LoRaTaskRunner();
 
-    bool begin(LoRaTransport* lora, WTWRouter* router, uint8_t coreId = 1, uint32_t stackBytes = 4096);
+    bool begin(LoRaTransport* lora, WTWRouter* router, uint8_t coreId = 1, uint32_t stackBytes = UM_LORA_TASK_STACK);
     void stop();
 
     /**

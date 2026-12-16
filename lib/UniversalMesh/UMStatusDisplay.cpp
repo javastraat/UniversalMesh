@@ -1,6 +1,6 @@
 #include "UMStatusDisplay.h"
 
-#if defined(ESP32) && defined(UM_FEATURE_DISPLAY)
+#if defined(ESP32) && defined(UM_FEATURE_DISPLAY) && !defined(UM_BOARD_SENSECAP_D1L)
 
 #include <string.h>
 

@@ -96,9 +96,11 @@ struct PageInfo {
   int repeaters;                        // -1: an older Wijk that sends "Wijks known" (repeaters counted in)
   unsigned long meshRx, meshTx;
   char role[24];
-  bool hasExtra;                        // repeater: the "duty-drop ... v..." line (newer repeaters)
+  bool hasExtra;                        // repeater: the "duty-drop ... v..." line; Wijk: the "boot ..." line (newer firmware)
+  bool hasDutyDrop;                     // Wijk: "duty-drop N" (with LoRa, newer firmware)
   unsigned long dutyDrop, txFail;
   unsigned boots;
+  unsigned long heapK;                  // Wijk: free heap in KB (0 = not sent)
   char version[20];
   int heardN;
   char heardName[6][20];
@@ -179,9 +181,16 @@ static bool parsePage(const char* text, PageInfo& pi) {
   if (sscanf(l, "clients %u, Wijks %u, repeaters %u", &pi.clients, &pi.wijks, &r) == 3) pi.repeaters = (int)r;
   else if (sscanf(l, "clients %u, Wijks known %u", &pi.clients, &pi.wijks) != 2) return false;
   if (!nextLine(p, l, sizeof l) || sscanf(l, "mesh rx %lu tx %lu", &pi.meshRx, &pi.meshTx) != 2) return false;
-  if (nextLine(p, l, sizeof l) && sscanf(l, "LoRa rx %lu tx %lu relayed %lu", &pi.rx, &pi.tx, &pi.relayed) == 3) {
-    pi.hasLora = nextLine(p, l, sizeof l) && sscanf(l, "duty %u%%", &pi.duty) == 1;
+  // then, each optional: LoRa rx .. tx .. relayed .. / duty N% / duty-drop N / boot N heap Nk vX (or boot N vX)
+  bool loraLine = false, dutyLine = false;
+  while (nextLine(p, l, sizeof l)) {
+    if (sscanf(l, "LoRa rx %lu tx %lu relayed %lu", &pi.rx, &pi.tx, &pi.relayed) == 3) loraLine = true;
+    else if (sscanf(l, "duty-drop %lu", &pi.dutyDrop) == 1) pi.hasDutyDrop = true;
+    else if (sscanf(l, "duty %u%%", &pi.duty) == 1) dutyLine = true;
+    else if (sscanf(l, "boot %u heap %luk v%19s", &pi.boots, &pi.heapK, pi.version) == 3 ||
+             sscanf(l, "boot %u v%19s", &pi.boots, pi.version) == 2) pi.hasExtra = true;
   }
+  pi.hasLora = loraLine && dutyLine;
   return true;
 }
 
@@ -189,12 +198,12 @@ static uint16_t dutyColour(unsigned pct) { return pct < 50 ? C_GREEN : pct < 80 
 
 // The gauge view of a status page between y and yMax (the cards, no buttons)
 static void drawPageInfo(const PageInfo& pi, int y, int yMax) {
-  const bool extra = pi.repeater && pi.hasExtra;   // a second row of small tiles: the rows get lower
-  const int gap = 8, x0 = 12, tw = (W - 2 * x0 - 2 * gap) / 3, sh = extra ? 36 : 40;
+  const bool extra = pi.repeater && pi.hasExtra;   // a repeater's second row of small tiles: the rows get lower
+  const int gap = 8, x0 = 12, tw = (W - 2 * x0 - 2 * gap) / 3, sh = pi.repeater ? (extra ? 36 : 40) : 50;
   auto tx = [&](int col) { return x0 + col * (tw + gap); };
   char v[24], sub[24];
   // the top row takes what the small rows leave, up to 104
-  int smallRows = pi.repeater && !extra ? 1 : 2;
+  int smallRows = pi.repeater ? (extra ? 2 : 1) : 3;
   int heardMin = pi.repeater ? 54 : 0;
   const int ghMax = extra ? 88 : pi.repeater ? 96 : 104;   // a repeater: room for the heard list
   int gh = yMax - y - smallRows * (sh + gap) - (heardMin ? heardMin + gap : 0);
@@ -216,7 +225,8 @@ static void drawPageInfo(const PageInfo& pi, int y, int yMax) {
     }
   } else {
     snprintf(v, sizeof v, "%u", pi.clients);
-    bigTile(tx(0), y, tw, gh, "Clients", v);
+    if (pi.version[0]) snprintf(sub, sizeof sub, "v%s", pi.version);   // the Wijk's firmware, in the room under it
+    bigTile(tx(0), y, tw, gh, "Clients", v, pi.version[0] ? sub : nullptr);
   }
   if (pi.hasLora) {
     snprintf(v, sizeof v, "%u%%", pi.duty);
@@ -225,17 +235,26 @@ static void drawPageInfo(const PageInfo& pi, int y, int yMax) {
     gaugeCard(tx(1), y, tw, gh, "Duty", 0, C_SOFT, "-", "no LoRa");
   }
   uptimeText(pi.upSec, v, sizeof v);
-  if (pi.repeater) {                               // the antenna icon already says repeater: the exact uptime
-    uint32_t mins = pi.upSec / 60;
-    snprintf(sub, sizeof sub, "%lud %02lu:%02lu", (unsigned long)(mins / 1440), (unsigned long)(mins / 60 % 24),
-             (unsigned long)(mins % 60));
-    bigTile(tx(2), y, tw, gh, "Uptime", v, sub);
-  } else {
-    bigTile(tx(2), y, tw, gh, "Uptime", v, pi.role);   // a Wijk: gateway or Coordinator
+  uint32_t mins = pi.upSec / 60;                   // under it the exact uptime
+  snprintf(sub, sizeof sub, "%lud %02lu:%02lu", (unsigned long)(mins / 1440), (unsigned long)(mins / 60 % 24),
+           (unsigned long)(mins % 60));
+  bigTile(tx(2), y, tw, gh, "Uptime", v, sub);
+  if (!pi.repeater && pi.hasExtra) {               // a Wijk: boot count (#72) right on the title line
+    char b[16];
+    snprintf(b, sizeof b, "#%u", pi.boots);
+    gCanvas->setTextDatum(textdatum_t::top_right);
+    gCanvas->setFont(&fonts::FreeSans9pt7b);
+    gCanvas->setTextColor(C_SOFT);
+    gCanvas->drawString(b, tx(2) + tw - 12, y + 8);
   }
   y += gh + gap;
 
-  auto num = [](unsigned long n, char* out, size_t m) { snprintf(out, m, "%lu", n); };
+  // counters keep growing: from 100000 on as 332k / 12M, so title and value fit one tile
+  auto num = [](unsigned long n, char* out, size_t m) {
+    if (n < 100000UL) snprintf(out, m, "%lu", n);
+    else if (n < 10000000UL) snprintf(out, m, "%luk", n / 1000UL);
+    else snprintf(out, m, "%luM", n / 1000000UL);
+  };
   if (pi.repeater) {
     num(pi.rx, v, sizeof v);      smallTile(tx(0), y, tw, sh, "RX", v);
     num(pi.tx, v, sizeof v);      smallTile(tx(1), y, tw, sh, "TX", v);
@@ -292,22 +311,34 @@ static void drawPageInfo(const PageInfo& pi, int y, int yMax) {
     return;
   }
 
-  // Wijk: Wijks / repeaters / relayed, then mesh and LoRa traffic
+  // Wijk: Wijks / Repeaters / RLY, M-RX / M-TX / Heap (mesh), L-RX / L-TX / Duty drop (LoRa)
+  // ("-" for what an older Wijk or one without LoRa does not send)
+  auto dash = [&](int col, const char* title) { smallTile(tx(col), y, tw, sh, title, "-", C_SOFT); };
   num(pi.wijks, v, sizeof v);
   smallTile(tx(0), y, tw, sh, pi.repeaters < 0 ? "Known" : "Wijks", v);
-  if (pi.repeaters < 0) snprintf(v, sizeof v, "-");
-  else num((unsigned long)pi.repeaters, v, sizeof v);
-  smallTile(tx(1), y, tw, sh, "Repeaters", v, pi.repeaters < 0 ? C_SOFT : C_TEXT);
-  if (pi.hasLora) num(pi.relayed, v, sizeof v);
-  else snprintf(v, sizeof v, "-");
-  smallTile(tx(2), y, tw, sh, "RLY", v, pi.hasLora ? C_TEXT : C_SOFT);
+  if (pi.repeaters < 0) dash(1, "Repeaters");
+  else { num((unsigned long)pi.repeaters, v, sizeof v); smallTile(tx(1), y, tw, sh, "Repeaters", v); }
+  if (pi.hasLora) { num(pi.relayed, v, sizeof v); smallTile(tx(2), y, tw, sh, "RLY", v); }
+  else dash(2, "RLY");
   y += sh + gap;
-  const int hw = (W - 2 * x0 - gap) / 2;
-  snprintf(v, sizeof v, "%lu / %lu", pi.meshRx, pi.meshTx);
-  smallTile(x0, y, hw, sh, "Mesh rx/tx", v);
-  if (pi.hasLora) snprintf(v, sizeof v, "%lu / %lu", pi.rx, pi.tx);
-  else snprintf(v, sizeof v, "-");
-  smallTile(x0 + hw + gap, y, hw, sh, "LoRa rx/tx", v, pi.hasLora ? C_TEXT : C_SOFT);
+  num(pi.meshRx, v, sizeof v); smallTile(tx(0), y, tw, sh, "M-RX", v);
+  num(pi.meshTx, v, sizeof v); smallTile(tx(1), y, tw, sh, "M-TX", v);
+  if (pi.heapK) {
+    snprintf(v, sizeof v, "%luk", pi.heapK);
+    smallTile(tx(2), y, tw, sh, "Heap", v, pi.heapK < 40 ? C_ORANGE : C_TEXT);
+  } else dash(2, "Heap");
+  y += sh + gap;
+  if (pi.hasLora) {
+    num(pi.rx, v, sizeof v); smallTile(tx(0), y, tw, sh, "L-RX", v);
+    num(pi.tx, v, sizeof v); smallTile(tx(1), y, tw, sh, "L-TX", v);
+  } else {
+    dash(0, "L-RX");
+    dash(1, "L-TX");
+  }
+  if (pi.hasLora && pi.hasDutyDrop) {
+    num(pi.dutyDrop, v, sizeof v);
+    smallTile(tx(2), y, tw, sh, "Duty drop", v, pi.dutyDrop ? C_RED : C_TEXT);
+  } else dash(2, "Duty drop");
 }
 
 void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
@@ -326,9 +357,8 @@ void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
 
   if (_wijkPageView) {
     // title row: < Back, name (+ repeater icon), the answer's age and a reload button on the right;
-    // a Wijk keeps "Chat to this Wijk" at the bottom, a repeater uses the whole page
-    int by = y1 - BTN_H - 8;
-    int bottom = rpt ? y1 - 8 : by - 8;
+    // tiles down to the tabs (Chat to this Wijk is on the detail page, one "< Back" away)
+    int bottom = y1 - 8;                           // no buttons: Chat is on the detail page
     uint32_t age = 0;
     const char* page = _mesh ? _mesh->wijkPage(_wijkSel, &age) : nullptr;
     uint32_t sinceAsk = millis() - _pageAskMs;
@@ -377,7 +407,6 @@ void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
                                     : "No answer: out of range?", W / 2, (y0 + 52 + bottom) / 2);
       }
     }
-    if (!rpt) button(12, by, W - 24, BTN_H, "Chat to this Wijk", C_ACCENT);
     return;
   }
 
@@ -529,8 +558,8 @@ void UMD1LDisplay::wijksTap(int x, int y) {
       if (!ok) notice("Could not send");
       return;
     }
-    if (_wijkPageView && selRpt) return;            // a repeater's page has no other buttons
-    if (inside(x, y, 12, by, _wijkPageView ? W - 24 : bw, BTN_H)) {   // Chat to this Wijk
+    if (_wijkPageView) return;                      // the status page has no other buttons
+    if (inside(x, y, 12, by, bw, BTN_H)) {          // Chat to this Wijk
       const UMWijkEntry* e = _mesh ? _mesh->wijkDirectory().find(_wijkSel) : nullptr;
       if (!e || !e->valid) return;
       // the same target as the picker's entry for this Wijk

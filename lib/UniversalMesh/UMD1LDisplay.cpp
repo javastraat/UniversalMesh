@@ -686,14 +686,8 @@ void UMD1LDisplay::drawStatusPage(const UMDisplayState& s, int y0, int y1) {
   uptimeText(millis() / 1000UL, buf, sizeof buf);
   bigTile(tx(1), ty(3), tw, th, "Uptime", buf);
 
-  // LoRa duty cycle: the share of the hourly airtime budget used, as a bar
+  // LoRa duty cycle: the share of the hourly airtime budget used, a plain tile coloured green / orange / red
   {
-    int x = tx(2), y = ty(3);
-    card(x, y, tw, th);
-    gCanvas->setTextDatum(textdatum_t::top_left);
-    gCanvas->setFont(&fonts::FreeSans9pt7b);
-    gCanvas->setTextColor(C_SOFT);
-    gCanvas->drawString("LoRa duty", x + 12, y + 8);
     uint32_t budget = 0, used = 0;
 #if defined(UM_PLUGIN_LORA_EX)
     if (_mesh && _mesh->isLoRaExActive()) {
@@ -703,22 +697,11 @@ void UMD1LDisplay::drawStatusPage(const UMDisplayState& s, int y0, int y1) {
     }
 #endif
     if (!budget) {
-      gCanvas->setTextDatum(textdatum_t::middle_left);
-      gCanvas->setFont(&fonts::FreeSansBold18pt7b);
-      gCanvas->setTextColor(C_SOFT);
-      gCanvas->drawString("-", x + 12, y + 8 + (th - 8) / 2 + 6);
+      bigTile(tx(2), ty(3), tw, th, "LoRa duty", "-", nullptr, C_SOFT);
     } else {
       unsigned pct = (unsigned)(used * 100ULL / budget);
-      uint16_t c = pct < 50 ? C_GREEN : pct < 80 ? C_ORANGE : C_RED;
       snprintf(buf, sizeof buf, "%u%%", pct);
-      gCanvas->setTextDatum(textdatum_t::middle_left);
-      gCanvas->setFont(&fonts::FreeSansBold18pt7b);
-      gCanvas->setTextColor(C_TEXT);
-      gCanvas->drawString(buf, x + 12, y + th / 2 + 2);
-      const int bx = x + 12, bw = tw - 24, bh = 8, by = y + th - 16;
-      gCanvas->fillRoundRect(bx, by, bw, bh, bh / 2, C_LINE);
-      int fw = (int)(bw * (pct > 100 ? 100 : pct) / 100);
-      if (fw >= bh) gCanvas->fillRoundRect(bx, by, fw, bh, bh / 2, c);
+      bigTile(tx(2), ty(3), tw, th, "LoRa duty", buf, nullptr, pct < 50 ? C_GREEN : pct < 80 ? C_ORANGE : C_RED);
     }
   }
 }

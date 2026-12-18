@@ -963,11 +963,20 @@ size_t UniversalMesh::buildOwnPage(char* out, size_t max) const {
     const DutyCycleTracker& d = const_cast<WTWRouter&>(_wtwRouter).dutyCycle();
     uint32_t budget = d.getHourlyBudgetMs();
     unsigned dutyPct = budget ? (unsigned)(d.usedMsInWindow(millis()) * 100UL / budget) : 0;
-    n += snprintf(out + n, max - n, "LoRa rx %lu tx %lu relayed %lu\nduty %u%% of budget\n",
+    n += snprintf(out + n, max - n, "LoRa rx %lu tx %lu relayed %lu\nduty %u%%\nduty-drop %lu\n",
                   (unsigned long)_loraTask.rxCount(), (unsigned long)_loraTask.txCount(),
-                  (unsigned long)rs.relayedLoRa, dutyPct);
+                  (unsigned long)rs.relayedLoRa, dutyPct, (unsigned long)rs.droppedDutyCycle);
   }
 #endif
+  // boot count, free heap and firmware (the D1L shows them as tiles; older D1Ls skip the line)
+  if (n > 0 && (size_t)n < max) {
+#if defined(ESP32)
+    n += snprintf(out + n, max - n, "boot %u heap %luk v%s\n", (unsigned)_bootCount,
+                  (unsigned long)(ESP.getFreeHeap() / 1024UL), UM_VERSION);
+#else
+    n += snprintf(out + n, max - n, "boot %u v%s\n", (unsigned)_bootCount, UM_VERSION);
+#endif
+  }
   if (n < 0) return 0;
   return (size_t)n < max ? (size_t)n : max - 1;
 }

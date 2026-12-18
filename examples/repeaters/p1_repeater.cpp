@@ -449,10 +449,14 @@ size_t buildPage(char* out, size_t max) {
   const DutyCycleTracker& d = router.dutyCycle();
   uint32_t budget = d.getHourlyBudgetMs();
   unsigned duty = budget ? (unsigned)(d.usedMsInWindow(now) * 100UL / budget) : 0;
-  int n = snprintf(out, max, "%s (WTW repeater)\nup %lud %02lu:%02lu, %s\nrx %lu tx %lu relayed %lu\nduty %u%% of budget\nheard:",
+  // "duty-drop" (packets refused for the airtime budget), TX failures, boot count and firmware: the D1L shows them
+  // as a row of tiles; a D1L from before this line shows the page without its heard list
+  int n = snprintf(out, max, "%s (WTW repeater)\nup %lud %02lu:%02lu, %s\nrx %lu tx %lu relayed %lu\nduty %u%%\n"
+                   "duty-drop %lu fail %lu boot %u v%s\nheard:",
                    cfgNow.name, (unsigned long)(up / 86400UL), (unsigned long)(up / 3600UL % 24UL),
                    (unsigned long)(up / 60UL % 60UL), bat, (unsigned long)cnt.rxUm, (unsigned long)cnt.tx,
-                   (unsigned long)st.relayedLoRa, duty);
+                   (unsigned long)st.relayedLoRa, duty, (unsigned long)st.droppedDutyCycle, (unsigned long)cnt.txFail,
+                   (unsigned)bootCount, UM_VERSION);
   if (n < 0) return 0;
   size_t len = (size_t)n < max ? (size_t)n : max - 1;
   bool any = false;

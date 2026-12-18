@@ -96,6 +96,10 @@ struct PageInfo {
   int repeaters;                        // -1: an older Wijk that sends "Wijks known" (repeaters counted in)
   unsigned long meshRx, meshTx;
   char role[24];
+  bool hasExtra;                        // repeater: the "duty-drop ... v..." line (newer repeaters)
+  unsigned long dutyDrop, txFail;
+  unsigned boots;
+  char version[20];
   int heardN;
   char heardName[6][20];
   int heardRssi[6];
@@ -135,8 +139,14 @@ static bool parsePage(const char* text, PageInfo& pi) {
     if (!nextLine(p, l, sizeof l) || sscanf(l, "duty %u%%", &pi.duty) != 1) return false;
     pi.hasLora = true;
     snprintf(pi.role, sizeof pi.role, "WTW repeater");
+    bool more = nextLine(p, l, sizeof l);
+    // duty-drop 0 fail 0 boot 7 v2.0.0-beta.3 (newer repeaters; older ones go straight to "heard:")
+    if (more && sscanf(l, "duty-drop %lu fail %lu boot %u v%19s", &pi.dutyDrop, &pi.txFail, &pi.boots, pi.version) >= 3) {
+      pi.hasExtra = true;
+      more = nextLine(p, l, sizeof l);
+    }
     // heard: Wijk-3 -39, Wijk-D1L -51 | heard: none
-    if (nextLine(p, l, sizeof l) && strncmp(l, "heard:", 6) == 0) {
+    if (more && strncmp(l, "heard:", 6) == 0) {
       char* q = l + 6;
       while (*q && pi.heardN < 6) {
         char* comma = strchr(q, ',');
@@ -179,13 +189,14 @@ static uint16_t dutyColour(unsigned pct) { return pct < 50 ? C_GREEN : pct < 80 
 
 // The gauge view of a status page between y and yMax (the cards, no buttons)
 static void drawPageInfo(const PageInfo& pi, int y, int yMax) {
-  const int gap = 8, x0 = 12, tw = (W - 2 * x0 - 2 * gap) / 3, sh = 40;
+  const bool extra = pi.repeater && pi.hasExtra;   // a second row of small tiles: the rows get lower
+  const int gap = 8, x0 = 12, tw = (W - 2 * x0 - 2 * gap) / 3, sh = extra ? 36 : 40;
   auto tx = [&](int col) { return x0 + col * (tw + gap); };
   char v[24], sub[24];
   // the top row takes what the small rows leave, up to 104
-  int smallRows = pi.repeater ? 1 : 2;
+  int smallRows = pi.repeater && !extra ? 1 : 2;
   int heardMin = pi.repeater ? 54 : 0;
-  const int ghMax = pi.repeater ? 96 : 104;        // a repeater: a row more for the heard list
+  const int ghMax = extra ? 88 : pi.repeater ? 96 : 104;   // a repeater: room for the heard list
   int gh = yMax - y - smallRows * (sh + gap) - (heardMin ? heardMin + gap : 0);
   if (gh > ghMax) gh = ghMax;
   if (gh < 70) {                                   // the 112 banner: drop the heard list first
@@ -230,6 +241,12 @@ static void drawPageInfo(const PageInfo& pi, int y, int yMax) {
     num(pi.tx, v, sizeof v);      smallTile(tx(1), y, tw, sh, "TX", v);
     num(pi.relayed, v, sizeof v); smallTile(tx(2), y, tw, sh, "RLY", v);
     y += sh + gap;
+    if (extra) {
+      num(pi.dutyDrop, v, sizeof v); smallTile(tx(0), y, tw, sh, "Duty drop", v, pi.dutyDrop ? C_RED : C_TEXT);
+      num(pi.txFail, v, sizeof v);   smallTile(tx(1), y, tw, sh, "TX fail", v, pi.txFail ? C_ORANGE : C_TEXT);
+      num(pi.boots, v, sizeof v);    smallTile(tx(2), y, tw, sh, "Boots", v);
+      y += sh + gap;
+    }
     if (!heardMin) return;
     // the Wijks it hears directly: two columns, name + signal bars + dBm
     int hh = yMax - y;
@@ -238,12 +255,18 @@ static void drawPageInfo(const PageInfo& pi, int y, int yMax) {
     gCanvas->setFont(&fonts::FreeSans9pt7b);
     gCanvas->setTextColor(C_SOFT);
     gCanvas->drawString("Heard", x0 + 12, y + 6);
+    if (pi.version[0]) {                           // the repeater's firmware
+      snprintf(v, sizeof v, "v%s", pi.version);
+      gCanvas->setTextDatum(textdatum_t::top_right);
+      gCanvas->drawString(v, W - x0 - 12, y + 6);
+      gCanvas->setTextDatum(textdatum_t::top_left);
+    }
     if (!pi.heardN) {
       gCanvas->setTextDatum(textdatum_t::top_left);
       gCanvas->drawString("nothing directly", x0 + 80, y + 6);
       return;
     }
-    const int rowH = 24, right = W - x0 - 12;
+    const int rowH = extra ? 22 : 24, right = W - x0 - 12;
     int rows = (hh - 30) / rowH;
     if (rows < 1) rows = 1;
     for (int i = 0; i < pi.heardN && i < rows; i++) {
@@ -261,10 +284,10 @@ static void drawPageInfo(const PageInfo& pi, int y, int yMax) {
     }
     if (pi.heardN > rows) {
       snprintf(v, sizeof v, "+%d more", pi.heardN - rows);
-      gCanvas->setTextDatum(textdatum_t::top_right);
+      gCanvas->setTextDatum(textdatum_t::top_left);
       gCanvas->setFont(&fonts::FreeSans9pt7b);
       gCanvas->setTextColor(C_SOFT);
-      gCanvas->drawString(v, right, y + 6);
+      gCanvas->drawString(v, x0 + 70, y + 6);
     }
     return;
   }

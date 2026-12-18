@@ -628,12 +628,17 @@ void UMD1LDisplay::drawHeader(const UMDisplayState& s) {
 }
 
 void UMD1LDisplay::drawStatusPage(const UMDisplayState& s, int y0, int y1) {
-  (void)y1;
-  char buf[48];
-  int y = y0 + 12;
+  char buf[24];
+
+  // 3 x 4 tiles: the links on top, then the counters. Their height follows the room (the 112 banner takes some).
+  const int gap = 8, x0 = 12, tw = (W - 2 * x0 - 2 * gap) / 3;
+  const int top = y0 + 10;
+  int th = (y1 - 8 - top - 3 * gap) / 4;
+  if (th > 80) th = 80;
+  auto tx = [&](int col) { return x0 + col * (tw + gap); };
+  auto ty = [&](int row) { return top + row * (th + gap); };
 
   // Links: Wi-Fi, MQTT, LoRa
-  const int lw = 148, lh = 92, gap = 8, x0 = 12;
   struct Link { const char* title; const char* value; const char* sub; uint16_t colour; };
   char wifiSub[24], loraSub[24];
   snprintf(wifiSub, sizeof wifiSub, "channel %u", (unsigned)s.wifiChannel);
@@ -644,65 +649,77 @@ void UMD1LDisplay::drawStatusPage(const UMDisplayState& s, int y0, int y1) {
     { "Wi-Fi", s.wifiConnected ? (s.ipStr ? s.ipStr : "") : "offline", s.wifiConnected ? wifiSub : "",
       s.wifiConnected ? C_GREEN : C_RED },
     { "MQTT", s.mqttConnected ? "connected" : "offline", "", s.mqttConnected ? C_GREEN : C_ORANGE },
-    { "LoRa", s.loraBand == 1 ? "433 MHz" : s.loraBand == 2 ? "868 MHz" : "off", loraSub,
+    { "LoRa", s.loraBand == 1 ? "433 MHz" : s.loraBand == 2 ? "868 MHz" : "off", s.loraBand ? loraSub : "",
       s.loraBand ? C_GREEN : C_SOFT },
   };
   for (int i = 0; i < 3; i++) {
-    int x = x0 + i * (lw + gap);
-    card(x, y, lw, lh);
-    dot(x + 18, y + 22, links[i].colour);
-    gCanvas->setTextDatum(textdatum_t::top_left);
+    int x = tx(i), y = ty(0);
+    card(x, y, tw, th);
+    dot(x + 18, y + 17, links[i].colour);
+    gCanvas->setTextDatum(textdatum_t::middle_left);
     gCanvas->setFont(&fonts::FreeSans9pt7b);
     gCanvas->setTextColor(C_SOFT);
-    gCanvas->drawString(links[i].title, x + 32, y + 12);
+    gCanvas->drawString(links[i].title, x + 32, y + 17);
     gCanvas->setFont(&fonts::FreeSansBold9pt7b);
     gCanvas->setTextColor(C_TEXT);
-    gCanvas->drawString(links[i].value, x + 12, y + 40);
+    gCanvas->drawString(links[i].value, x + 12, y + th * 50 / 100 + 2);
     gCanvas->setFont(&fonts::FreeSans9pt7b);
     gCanvas->setTextColor(C_SOFT);
-    gCanvas->drawString(links[i].sub, x + 12, y + 64);
+    gCanvas->drawString(links[i].sub, x + 12, y + th * 78 / 100);
   }
-  y += lh + 12;
 
-  // Counters
-  size_t wijks = _mesh ? _mesh->wijkDirectory().count() : 0;
+  // Counters. Wijks and WTW repeaters apart: a repeater is no Wijk with clients.
+  size_t wijks = 0, repeaters = 0;
+  if (_mesh) _mesh->wijkDirectory().countByRole(&wijks, &repeaters);
   struct Count { const char* title; uint32_t value; };
-  Count counts[6] = {
-    { "Clients", s.clientCount }, { "Wijks heard", (uint32_t)wijks }, { "Fwd LoRa", s.fwdLoRaCount },
-    { "RX", s.rxCount },          { "TX", s.txCount },                { "Fwd mesh", s.fwdMeshCount },
+  const Count counts[7] = {
+    { "Clients", s.clientCount }, { "Wijks", (uint32_t)wijks }, { "Repeaters", (uint32_t)repeaters },
+    { "RX", s.rxCount },          { "TX", s.txCount },          { "Fwd mesh", s.fwdMeshCount },
+    { "Fwd LoRa", s.fwdLoRaCount },
   };
-  const int cw = 148, ch = 76;
-  for (int i = 0; i < 6; i++) {
-    int x = x0 + (i % 3) * (cw + gap);
-    int yy = y + (i / 3) * (ch + gap);
-    card(x, yy, cw, ch);
-    gCanvas->setTextDatum(textdatum_t::top_left);
-    gCanvas->setFont(&fonts::FreeSans9pt7b);
-    gCanvas->setTextColor(C_SOFT);
-    gCanvas->drawString(counts[i].title, x + 12, yy + 10);
-    gCanvas->setFont(&fonts::FreeSansBold18pt7b);
-    gCanvas->setTextColor(C_TEXT);
+  for (int i = 0; i < 7; i++) {
     snprintf(buf, sizeof buf, "%lu", (unsigned long)counts[i].value);
-    gCanvas->drawString(buf, x + 12, yy + 34);
+    bigTile(tx(i % 3), ty(1 + i / 3), tw, th, counts[i].title, buf);
   }
-  y += 2 * ch + gap + 12;
 
-  // Last event
-  int eh = (H - TABS_H - 12) - y;
-  if (eh > 40) {
-    card(x0, y, W - 2 * x0, eh);
+  // Uptime
+  uptimeText(millis() / 1000UL, buf, sizeof buf);
+  bigTile(tx(1), ty(3), tw, th, "Uptime", buf);
+
+  // LoRa duty cycle: the share of the hourly airtime budget used, as a bar
+  {
+    int x = tx(2), y = ty(3);
+    card(x, y, tw, th);
     gCanvas->setTextDatum(textdatum_t::top_left);
     gCanvas->setFont(&fonts::FreeSans9pt7b);
     gCanvas->setTextColor(C_SOFT);
-    gCanvas->drawString("Last", x0 + 12, y + 10);
-    gCanvas->setFont(&fonts::FreeSans12pt7b);
-    gCanvas->setTextColor(C_TEXT);
-    gCanvas->setClipRect(x0 + 12, y + 32, W - 2 * x0 - 24, eh - 40);
-    gCanvas->setCursor(x0 + 12, y + 34);
-    gCanvas->setTextWrap(true, false);
-    gCanvas->print((s.lastEvent && s.lastEvent[0]) ? s.lastEvent : "-");
-    gCanvas->setTextWrap(false, false);
-    gCanvas->clearClipRect();
+    gCanvas->drawString("LoRa duty", x + 12, y + 8);
+    uint32_t budget = 0, used = 0;
+#if defined(UM_PLUGIN_LORA_EX)
+    if (_mesh && _mesh->isLoRaExActive()) {
+      const DutyCycleTracker& d = _mesh->wtwRouter().dutyCycle();
+      budget = d.getHourlyBudgetMs();
+      used = d.usedMsInWindow(millis());
+    }
+#endif
+    if (!budget) {
+      gCanvas->setTextDatum(textdatum_t::middle_left);
+      gCanvas->setFont(&fonts::FreeSansBold18pt7b);
+      gCanvas->setTextColor(C_SOFT);
+      gCanvas->drawString("-", x + 12, y + 8 + (th - 8) / 2 + 6);
+    } else {
+      unsigned pct = (unsigned)(used * 100ULL / budget);
+      uint16_t c = pct < 50 ? C_GREEN : pct < 80 ? C_ORANGE : C_RED;
+      snprintf(buf, sizeof buf, "%u%%", pct);
+      gCanvas->setTextDatum(textdatum_t::middle_left);
+      gCanvas->setFont(&fonts::FreeSansBold18pt7b);
+      gCanvas->setTextColor(C_TEXT);
+      gCanvas->drawString(buf, x + 12, y + th / 2 + 2);
+      const int bx = x + 12, bw = tw - 24, bh = 8, by = y + th - 16;
+      gCanvas->fillRoundRect(bx, by, bw, bh, bh / 2, C_LINE);
+      int fw = (int)(bw * (pct > 100 ? 100 : pct) / 100);
+      if (fw >= bh) gCanvas->fillRoundRect(bx, by, fw, bh, bh / 2, c);
+    }
   }
 }
 

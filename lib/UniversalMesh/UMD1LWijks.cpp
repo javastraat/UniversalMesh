@@ -22,6 +22,7 @@ constexpr int ITEM_H = 27;
 constexpr int BTN_H = 50;
 constexpr int ADM_H = 40;      // the repeater's Reboot / DFU row
 constexpr int RPT_ITEM_H = 24; // lines a bit closer on a repeater's page, to make room for that row
+constexpr int RELOAD_W = 52;   // the status page's reload button, right in the title row
 
 const char* roleName(uint8_t r) {
   switch (r) {
@@ -80,6 +81,212 @@ static void drawPageText(const char* text, int y, int yMax) {
   }
 }
 
+// A status page read into numbers, for the gauge view. The repeater (examples/repeaters/p1_repeater.cpp,
+// buildPage) and the Wijks (UniversalMesh::buildOwnPage) send it as text; anything else (an admin
+// confirmation, a format we do not know) stays plain text.
+struct PageInfo {
+  bool repeater;
+  uint32_t upSec;
+  bool hasBat;
+  unsigned mv, pct;
+  unsigned long rx, tx, relayed;        // repeater: LoRa; Wijk: LoRa (when hasLora)
+  bool hasLora;
+  unsigned duty;
+  unsigned clients, wijks;
+  int repeaters;                        // -1: an older Wijk that sends "Wijks known" (repeaters counted in)
+  unsigned long meshRx, meshTx;
+  char role[24];
+  int heardN;
+  char heardName[6][20];
+  int heardRssi[6];
+};
+
+static bool nextLine(const char*& p, char* out, size_t max) {
+  if (!*p) return false;
+  const char* nl = strchr(p, '\n');
+  size_t len = nl ? (size_t)(nl - p) : strlen(p);
+  size_t n = len < max - 1 ? len : max - 1;
+  memcpy(out, p, n);
+  out[n] = '\0';
+  p += len;
+  if (*p == '\n') p++;
+  return true;
+}
+
+static uint32_t upFrom(unsigned long d, unsigned long h, unsigned long m) { return (uint32_t)((d * 24 + h) * 60 + m) * 60; }
+
+static bool parsePage(const char* text, PageInfo& pi) {
+  memset(&pi, 0, sizeof pi);
+  pi.repeaters = -1;
+  char l[UM_MAX_PAYLOAD_SIZE + 1];
+  const char* p = text;
+  unsigned long d, h, m;
+  if (!nextLine(p, l, sizeof l)) return false;
+  static const char RPT[] = " (WTW repeater)";
+  size_t n1 = strlen(l), nr = sizeof RPT - 1;
+  pi.repeater = n1 > nr && strcmp(l + n1 - nr, RPT) == 0;
+  if (pi.repeater) {
+    // up 0d 00:35, bat 4007 mV 85% | up 0d 00:35, no battery
+    if (!nextLine(p, l, sizeof l) || sscanf(l, "up %lud %lu:%lu", &d, &h, &m) != 3) return false;
+    pi.upSec = upFrom(d, h, m);
+    const char* b = strstr(l, "bat ");
+    pi.hasBat = b && sscanf(b, "bat %u mV %u%%", &pi.mv, &pi.pct) == 2;
+    if (!nextLine(p, l, sizeof l) || sscanf(l, "rx %lu tx %lu relayed %lu", &pi.rx, &pi.tx, &pi.relayed) != 3) return false;
+    if (!nextLine(p, l, sizeof l) || sscanf(l, "duty %u%%", &pi.duty) != 1) return false;
+    pi.hasLora = true;
+    snprintf(pi.role, sizeof pi.role, "WTW repeater");
+    // heard: Wijk-3 -39, Wijk-D1L -51 | heard: none
+    if (nextLine(p, l, sizeof l) && strncmp(l, "heard:", 6) == 0) {
+      char* q = l + 6;
+      while (*q && pi.heardN < 6) {
+        char* comma = strchr(q, ',');
+        if (comma) *comma = '\0';
+        while (*q == ' ') q++;
+        char* sp = strrchr(q, ' ');
+        if (sp && sp != q && strcmp(q, "none") != 0) {
+          *sp = '\0';
+          snprintf(pi.heardName[pi.heardN], sizeof pi.heardName[0], "%s", q);
+          pi.heardRssi[pi.heardN] = atoi(sp + 1);
+          pi.heardN++;
+        }
+        if (!comma) break;
+        q = comma + 1;
+      }
+    }
+    return true;
+  }
+  // Wijk: WTW gateway, up 0d 00:11
+  if (!nextLine(p, l, sizeof l)) return false;
+  const char* up = strstr(l, ", up ");
+  if (!up || sscanf(up, ", up %lud %lu:%lu", &d, &h, &m) != 3) return false;
+  pi.upSec = upFrom(d, h, m);
+  size_t rl = (size_t)(up - l) < sizeof pi.role - 1 ? (size_t)(up - l) : sizeof pi.role - 1;
+  memcpy(pi.role, l, rl);
+  pi.role[rl] = '\0';
+  // clients 2, Wijks 1, repeaters 1 | clients 2, Wijks known 2 (older)
+  if (!nextLine(p, l, sizeof l)) return false;
+  unsigned r;
+  if (sscanf(l, "clients %u, Wijks %u, repeaters %u", &pi.clients, &pi.wijks, &r) == 3) pi.repeaters = (int)r;
+  else if (sscanf(l, "clients %u, Wijks known %u", &pi.clients, &pi.wijks) != 2) return false;
+  if (!nextLine(p, l, sizeof l) || sscanf(l, "mesh rx %lu tx %lu", &pi.meshRx, &pi.meshTx) != 2) return false;
+  if (nextLine(p, l, sizeof l) && sscanf(l, "LoRa rx %lu tx %lu relayed %lu", &pi.rx, &pi.tx, &pi.relayed) == 3) {
+    pi.hasLora = nextLine(p, l, sizeof l) && sscanf(l, "duty %u%%", &pi.duty) == 1;
+  }
+  return true;
+}
+
+static uint16_t dutyColour(unsigned pct) { return pct < 50 ? C_GREEN : pct < 80 ? C_ORANGE : C_RED; }
+
+// The gauge view of a status page between y and yMax (the cards, no buttons)
+static void drawPageInfo(const PageInfo& pi, int y, int yMax) {
+  const int gap = 8, x0 = 12, tw = (W - 2 * x0 - 2 * gap) / 3, sh = 40;
+  auto tx = [&](int col) { return x0 + col * (tw + gap); };
+  char v[24], sub[24];
+  // the top row takes what the small rows leave, up to 104
+  int smallRows = pi.repeater ? 1 : 2;
+  int heardMin = pi.repeater ? 54 : 0;
+  const int ghMax = pi.repeater ? 96 : 104;        // a repeater: a row more for the heard list
+  int gh = yMax - y - smallRows * (sh + gap) - (heardMin ? heardMin + gap : 0);
+  if (gh > ghMax) gh = ghMax;
+  if (gh < 70) {                                   // the 112 banner: drop the heard list first
+    heardMin = 0;
+    gh = yMax - y - smallRows * (sh + gap);
+    if (gh > 104) gh = 104;
+  }
+
+  // top row
+  if (pi.repeater) {
+    if (pi.hasBat) {
+      snprintf(v, sizeof v, "%u%%", pi.pct);
+      snprintf(sub, sizeof sub, "%.2f V", pi.mv / 1000.0f);
+      gaugeCard(tx(0), y, tw, gh, "Battery", pi.pct / 100.0f, pi.pct >= 50 ? C_GREEN : pi.pct >= 20 ? C_ORANGE : C_RED, v, sub);
+    } else {
+      gaugeCard(tx(0), y, tw, gh, "Battery", 0, C_SOFT, "-", "no battery");
+    }
+  } else {
+    snprintf(v, sizeof v, "%u", pi.clients);
+    bigTile(tx(0), y, tw, gh, "Clients", v);
+  }
+  if (pi.hasLora) {
+    snprintf(v, sizeof v, "%u%%", pi.duty);
+    gaugeCard(tx(1), y, tw, gh, "Duty", pi.duty / 100.0f, dutyColour(pi.duty), v, nullptr);
+  } else {
+    gaugeCard(tx(1), y, tw, gh, "Duty", 0, C_SOFT, "-", "no LoRa");
+  }
+  uptimeText(pi.upSec, v, sizeof v);
+  if (pi.repeater) {                               // the antenna icon already says repeater: the exact uptime
+    uint32_t mins = pi.upSec / 60;
+    snprintf(sub, sizeof sub, "%lud %02lu:%02lu", (unsigned long)(mins / 1440), (unsigned long)(mins / 60 % 24),
+             (unsigned long)(mins % 60));
+    bigTile(tx(2), y, tw, gh, "Uptime", v, sub);
+  } else {
+    bigTile(tx(2), y, tw, gh, "Uptime", v, pi.role);   // a Wijk: gateway or Coordinator
+  }
+  y += gh + gap;
+
+  auto num = [](unsigned long n, char* out, size_t m) { snprintf(out, m, "%lu", n); };
+  if (pi.repeater) {
+    num(pi.rx, v, sizeof v);      smallTile(tx(0), y, tw, sh, "RX", v);
+    num(pi.tx, v, sizeof v);      smallTile(tx(1), y, tw, sh, "TX", v);
+    num(pi.relayed, v, sizeof v); smallTile(tx(2), y, tw, sh, "RLY", v);
+    y += sh + gap;
+    if (!heardMin) return;
+    // the Wijks it hears directly: two columns, name + signal bars + dBm
+    int hh = yMax - y;
+    card(x0, y, W - 2 * x0, hh);
+    gCanvas->setTextDatum(textdatum_t::top_left);
+    gCanvas->setFont(&fonts::FreeSans9pt7b);
+    gCanvas->setTextColor(C_SOFT);
+    gCanvas->drawString("Heard", x0 + 12, y + 6);
+    if (!pi.heardN) {
+      gCanvas->setTextDatum(textdatum_t::top_left);
+      gCanvas->drawString("nothing directly", x0 + 80, y + 6);
+      return;
+    }
+    const int rowH = 24, right = W - x0 - 12;
+    int rows = (hh - 30) / rowH;
+    if (rows < 1) rows = 1;
+    for (int i = 0; i < pi.heardN && i < rows; i++) {
+      int cy = y + 30 + i * rowH + rowH / 2;
+      snprintf(v, sizeof v, "%d dBm", pi.heardRssi[i]);
+      gCanvas->setTextDatum(textdatum_t::middle_right);
+      gCanvas->setFont(&fonts::FreeSans9pt7b);
+      gCanvas->setTextColor(rssiColour(pi.heardRssi[i]));
+      gCanvas->drawString(v, right, cy);
+      signalBars(right - gCanvas->textWidth(v) - 8 - 16, cy + 7, pi.heardRssi[i]);
+      gCanvas->setTextDatum(textdatum_t::middle_left);
+      gCanvas->setFont(&fonts::FreeSansBold9pt7b);
+      gCanvas->setTextColor(C_TEXT);
+      gCanvas->drawString(pi.heardName[i], x0 + 12, cy);
+    }
+    if (pi.heardN > rows) {
+      snprintf(v, sizeof v, "+%d more", pi.heardN - rows);
+      gCanvas->setTextDatum(textdatum_t::top_right);
+      gCanvas->setFont(&fonts::FreeSans9pt7b);
+      gCanvas->setTextColor(C_SOFT);
+      gCanvas->drawString(v, right, y + 6);
+    }
+    return;
+  }
+
+  // Wijk: Wijks / repeaters / relayed, then mesh and LoRa traffic
+  num(pi.wijks, v, sizeof v);
+  smallTile(tx(0), y, tw, sh, pi.repeaters < 0 ? "Known" : "Wijks", v);
+  if (pi.repeaters < 0) snprintf(v, sizeof v, "-");
+  else num((unsigned long)pi.repeaters, v, sizeof v);
+  smallTile(tx(1), y, tw, sh, "Repeaters", v, pi.repeaters < 0 ? C_SOFT : C_TEXT);
+  if (pi.hasLora) num(pi.relayed, v, sizeof v);
+  else snprintf(v, sizeof v, "-");
+  smallTile(tx(2), y, tw, sh, "RLY", v, pi.hasLora ? C_TEXT : C_SOFT);
+  y += sh + gap;
+  const int hw = (W - 2 * x0 - gap) / 2;
+  snprintf(v, sizeof v, "%lu / %lu", pi.meshRx, pi.meshTx);
+  smallTile(x0, y, hw, sh, "Mesh rx/tx", v);
+  if (pi.hasLora) snprintf(v, sizeof v, "%lu / %lu", pi.rx, pi.tx);
+  else snprintf(v, sizeof v, "-");
+  smallTile(x0 + hw + gap, y, hw, sh, "LoRa rx/tx", v, pi.hasLora ? C_TEXT : C_SOFT);
+}
+
 void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
   const UMWijkEntry* e = _mesh ? _mesh->wijkDirectory().find(_wijkSel) : nullptr;
   char mac[18], v[64];
@@ -95,33 +302,59 @@ void UMD1LDisplay::drawWijkDetail(int y0, int y1) {
   if (rpt) repeaterIcon(BACK_W + 28 + gCanvas->textWidth(title) + 8, y0 + 17, C_ACCENT);
 
   if (_wijkPageView) {
-    int by = y1 - BTN_H - 8, bw = (W - 36) / 2;
+    // title row: < Back, name (+ repeater icon), the answer's age and a reload button on the right;
+    // a Wijk keeps "Chat to this Wijk" at the bottom, a repeater uses the whole page
+    int by = y1 - BTN_H - 8;
+    int bottom = rpt ? y1 - 8 : by - 8;
     uint32_t age = 0;
     const char* page = _mesh ? _mesh->wijkPage(_wijkSel, &age) : nullptr;
     uint32_t sinceAsk = millis() - _pageAskMs;
     bool fresh = page && _pageAskMs && age <= sinceAsk;   // arrived after the last ask
     bool waiting = _pageAskMs && !fresh && sinceAsk < 20000;
-    card(12, y0 + 52, W - 24, by - y0 - 60);
-    if (page) drawPageText(page, y0 + 62, by - 34);
-    char status[48];
-    if (waiting) snprintf(status, sizeof status, _adminOp ? "Sent, waiting for confirmation..." : "Asking over LoRa...");
-    else if (_adminOp && !fresh) snprintf(status, sizeof status, "No confirmation: out of range?");
-    else if (!page) snprintf(status, sizeof status, "No answer: out of range?");
+    char status[24];
+    uint16_t sc = C_SOFT;
+    if (waiting) { snprintf(status, sizeof status, _adminOp ? "waiting..." : "asking..."); sc = C_ACCENT; }
+    else if (_adminOp && !fresh) { snprintf(status, sizeof status, "no reply"); sc = C_ORANGE; }
+    else if (!page) { snprintf(status, sizeof status, "no answer"); sc = C_ORANGE; }
     else {
-      char a[16];
-      ageText(age, a, sizeof a);
-      snprintf(status, sizeof status, "%s%s ago", fresh || !_pageAskMs ? "Received " : "No new answer; page from ", a);
+      ageText(age, status, sizeof status);
+      strncat(status, " ago", sizeof status - strlen(status) - 1);
+      if (_pageAskMs && !fresh) sc = C_ORANGE;     // asked again, no new answer: this one is older
     }
-    gCanvas->setTextDatum(textdatum_t::middle_left);
+    int rx = W - 12 - RELOAD_W;
     gCanvas->setFont(&fonts::FreeSansBold9pt7b);
-    gCanvas->setTextColor(waiting ? C_ACCENT : (page ? C_SOFT : C_ORANGE));
-    gCanvas->drawString(status, 24, page ? by - 20 : y0 + 120);
-    if (rpt) {
-      button(12, by, W - 24, BTN_H, waiting ? "..." : "Ask again", C_LINE, C_TEXT);
-    } else {
-      button(12, by, bw, BTN_H, "Chat to this Wijk", C_ACCENT);
-      button(24 + bw, by, bw, BTN_H, waiting ? "..." : "Ask again", C_LINE, C_TEXT);
+    int sx = rx - 10 - gCanvas->textWidth(status) - 8;   // where the age text starts (less a gap)
+    gCanvas->setFont(&fonts::FreeSansBold12pt7b);
+    int nameEnd = BACK_W + 28 + gCanvas->textWidth(title) + (rpt ? 30 : 0);
+    if (nameEnd > sx) {                            // a long name: cut it off with "..."
+      gCanvas->fillRect(sx - 30, y0 + 6, rx - sx + 30, 40, C_PAGE);
+      gCanvas->setTextDatum(textdatum_t::middle_right);
+      gCanvas->setTextColor(C_SOFT);
+      gCanvas->drawString("...", sx - 2, y0 + 26);
     }
+    reloadButton(rx, y0 + 8, RELOAD_W, 36, waiting);
+    gCanvas->setTextDatum(textdatum_t::middle_right);
+    gCanvas->setFont(&fonts::FreeSansBold9pt7b);
+    gCanvas->setTextColor(sc);
+    gCanvas->drawString(status, rx - 10, y0 + 26);
+
+    PageInfo pi;
+    bool parsed = page && parsePage(page, pi);
+    if (parsed) {
+      drawPageInfo(pi, y0 + 52, bottom);
+    } else {
+      card(12, y0 + 52, W - 24, bottom - y0 - 52);
+      if (page) {
+        drawPageText(page, y0 + 62, bottom - 8);
+      } else {
+        gCanvas->setTextDatum(textdatum_t::middle_center);
+        gCanvas->setFont(&fonts::FreeSans12pt7b);
+        gCanvas->setTextColor(waiting ? C_ACCENT : C_SOFT);
+        gCanvas->drawString(waiting ? (_adminOp ? "Sent, waiting for confirmation..." : "Asking over LoRa...")
+                                    : "No answer: out of range?", W / 2, (y0 + 52 + bottom) / 2);
+      }
+    }
+    if (!rpt) button(12, by, W - 24, BTN_H, "Chat to this Wijk", C_ACCENT);
     return;
   }
 
@@ -262,7 +495,9 @@ void UMD1LDisplay::wijksTap(int x, int y) {
       return;
     }
     bool selRpt = sel && sel->valid && sel->role == MESH_WTW_REPEATER;
-    if (inside(x, y, 24 + bw, by, bw, BTN_H) || (selRpt && inside(x, y, 12, by, W - 24, BTN_H))) {   // Status / Ask again
+    bool askTap = _wijkPageView ? inside(x, y, W - 12 - RELOAD_W - 8, _y0, RELOAD_W + 20, 52)        // reload
+                                : (inside(x, y, 24 + bw, by, bw, BTN_H) || (selRpt && inside(x, y, 12, by, W - 24, BTN_H)));
+    if (askTap) {                                   // Status / reload
       if (_wijkPageView && _pageAskMs && millis() - _pageAskMs < 20000) return;   // still waiting
       _adminOp = 0;
       bool ok = _mesh && _mesh->requestWijkPage(_wijkSel);
@@ -271,7 +506,8 @@ void UMD1LDisplay::wijksTap(int x, int y) {
       if (!ok) notice("Could not send");
       return;
     }
-    if (inside(x, y, 12, by, bw, BTN_H)) {
+    if (_wijkPageView && selRpt) return;            // a repeater's page has no other buttons
+    if (inside(x, y, 12, by, _wijkPageView ? W - 24 : bw, BTN_H)) {   // Chat to this Wijk
       const UMWijkEntry* e = _mesh ? _mesh->wijkDirectory().find(_wijkSel) : nullptr;
       if (!e || !e->valid) return;
       // the same target as the picker's entry for this Wijk

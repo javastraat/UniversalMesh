@@ -59,6 +59,8 @@ class WijkDirectory {
     const UMWijkEntry* at(size_t index) const;
 
     size_t count() const { return _count; }
+    // Valid entries split by role: WTW repeaters apart from the Wijks with clients (either pointer may be null)
+    void countByRole(size_t* wijks, size_t* repeaters) const;
     void clear();
 
   private:

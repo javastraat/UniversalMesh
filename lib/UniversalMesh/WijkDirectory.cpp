@@ -177,6 +177,17 @@ const UMWijkEntry* WijkDirectory::find(const uint8_t wijkMac[6]) const {
   return nullptr;
 }
 
+void WijkDirectory::countByRole(size_t* wijks, size_t* repeaters) const {
+  size_t w = 0, r = 0;
+  for (size_t i = 0; i < _count; i++) {
+    if (!_entries[i].valid) continue;
+    if (_entries[i].role == MESH_WTW_REPEATER) r++;
+    else w++;
+  }
+  if (wijks) *wijks = w;
+  if (repeaters) *repeaters = r;
+}
+
 const UMWijkEntry* WijkDirectory::at(size_t index) const {
   if (index >= _count || !_entries[index].valid) return nullptr;
   return &_entries[index];

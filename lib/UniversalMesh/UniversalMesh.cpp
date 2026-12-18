@@ -950,10 +950,12 @@ const char* UniversalMesh::wijkPage(const uint8_t wijkMac[6], uint32_t* ageMs) c
 
 size_t UniversalMesh::buildOwnPage(char* out, size_t max) const {
   uint32_t up = millis() / 1000UL;
-  int n = snprintf(out, max, "%s\n%s, up %lud %02lu:%02lu\nclients %u, Wijks known %u\nmesh rx %lu tx %lu\n",
+  size_t wijks = 0, repeaters = 0;
+  _wijkDir.countByRole(&wijks, &repeaters);
+  int n = snprintf(out, max, "%s\n%s, up %lud %02lu:%02lu\nclients %u, Wijks %u, repeaters %u\nmesh rx %lu tx %lu\n",
                    _nodeName, _role == MESH_WTW_GATEWAY ? "WTW gateway" : "Coordinator",
                    (unsigned long)(up / 86400UL), (unsigned long)(up / 3600UL % 24UL), (unsigned long)(up / 60UL % 60UL),
-                   (unsigned)_clientDir.count(), (unsigned)_wijkDir.count(),
+                   (unsigned)_clientDir.count(), (unsigned)wijks, (unsigned)repeaters,
                    (unsigned long)_stats.rxPackets, (unsigned long)_stats.txPackets);
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
   if (_loraActive && n > 0 && (size_t)n < max) {

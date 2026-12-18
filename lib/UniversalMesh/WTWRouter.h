@@ -10,6 +10,7 @@
 #include "SeenMessageCache.h"
 #include "PriorityPacketQueue.h"
 #include "WijkDirectory.h"
+#include "ClusterDirectory.h"
 
 class DutyCycleTracker {
   public:
@@ -53,6 +54,7 @@ class WTWRouter {
       uint32_t forwardedToLoRa;
       uint32_t relayedLoRa;
       uint32_t injectedToMesh;
+      uint32_t clusterBridged;
       uint32_t droppedLoopOrDup;
       uint32_t droppedPolicy;
       uint32_t droppedNotNextHop;
@@ -64,8 +66,10 @@ class WTWRouter {
 
     void begin(const UMNodeConfig& cfg, const uint8_t localWijkMac[6],
                const UMCryptoChannel& activeChannel,
-               const WijkDirectory* wijkDir = nullptr);
+               const WijkDirectory* wijkDir = nullptr,
+               const ClusterDirectory* clusterDir = nullptr);
     void setWijkDirectory(const WijkDirectory* wijkDir) { _wijkDir = wijkDir; }
+    void setClusterDirectory(const ClusterDirectory* clusterDir) { _clusterDir = clusterDir; }
 
     bool routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool forceEscalation = false);
     bool routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool rxFromHam = false);
@@ -84,8 +88,9 @@ class WTWRouter {
     UMCryptoChannel      _activeChannel;
     UMCryptoChannel      _public1;
     UMCryptoChannel      _emergency112;
-    const WijkDirectory* _wijkDir;
-    SeenMessageCache     _seenCache;
+    const WijkDirectory*    _wijkDir;
+    const ClusterDirectory* _clusterDir;
+    SeenMessageCache        _seenCache;
     PriorityPacketQueue _loraTxQueue;
     PriorityPacketQueue _meshInjectQueue;
     DutyCycleTracker    _dutyTracker;

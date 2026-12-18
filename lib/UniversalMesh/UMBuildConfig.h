@@ -13,7 +13,7 @@
 #endif
 
 // --- VERSION ---
-#define UM_VERSION "2.0.0-beta.3"
+#define UM_VERSION "2.0.0-beta.4"
 #define UM_VERSION_MAJOR 2
 #define UM_VERSION_MINOR 0
 #define UM_VERSION_PATCH 0
@@ -108,6 +108,18 @@
   #define UM_DEFAULT_HAM_112_RELAY 0
 #endif
 
+#ifndef UM_DEFAULT_CLUSTER_MODE
+  #define UM_DEFAULT_CLUSTER_MODE 1
+#endif
+
+#ifndef UM_DEFAULT_CLUSTER_NAME
+  #define UM_DEFAULT_CLUSTER_NAME "default"
+#endif
+
+#ifndef UM_DEFAULT_LORA_WTW_ENABLED
+  #define UM_DEFAULT_LORA_WTW_ENABLED 1
+#endif
+
 #ifndef UM_DEFAULT_MAX_LORA_HOPS
   #define UM_DEFAULT_MAX_LORA_HOPS 3
 #endif
@@ -163,6 +175,18 @@
 
 #ifndef UM_MAX_ACTIVE_CLIENTS
   #define UM_MAX_ACTIVE_CLIENTS 25
+#endif
+
+#ifndef UM_MAX_CLUSTER_PEERS
+  #define UM_MAX_CLUSTER_PEERS 8
+#endif
+
+#ifndef UM_CLUSTER_BEACON_INTERVAL_MS
+  #define UM_CLUSTER_BEACON_INTERVAL_MS 30000UL   // 30 seconds
+#endif
+
+#ifndef UM_CLUSTER_PEER_STALE_MS
+  #define UM_CLUSTER_PEER_STALE_MS 180000UL       // 3 minutes
 #endif
 
 #ifndef UM_WIJK_DISCOVERY_INTERVAL_MS

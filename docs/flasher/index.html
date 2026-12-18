@@ -255,11 +255,19 @@
       },
       {
         env: "esp_coordinator",
-        label: "Generic ESP32 — v2 Coordinator (ESP-NOW <-> MQTT Bridge + Web-UI)",
+        label: "Generic ESP32 — v2 Coordinator (ESP-NOW <-> MQTT Bridge + Cluster Mode)",
         chip: "ESP32 (4 MB, dual 1.9 MB OTA)",
-        radio: "2.4 GHz ESP-NOW + Wi-Fi/MQTT",
+        radio: "2.4 GHz ESP-NOW + Wi-Fi/MQTT (joins co-located 433/868 LoRa clusters)",
         display: "Auto-probes OLED SSD1306 or TTGO T-Display ST7789 TFT",
-        notes: "Local Wijk Coordinator with 5-channel MQTT bridging and Web-UI."
+        notes: "Primary ESP-NOW <-> Network MQTT Coordinator with 5-channel MQTT bridging, Cluster Mode, and Web-UI."
+      },
+      {
+        env: "esp_coordinator_c6",
+        label: "ESP32-C6 — v2 Coordinator (ESP-NOW <-> MQTT Bridge + Cluster Mode)",
+        chip: "ESP32-C6 (4 MB, dual 1.9 MB OTA)",
+        radio: "2.4 GHz ESP-NOW + Wi-Fi/MQTT (joins co-located 433/868 LoRa clusters)",
+        display: "None (browser UI)",
+        notes: "ESP32-C6 Network MQTT Coordinator with Cluster Mode (bridges with 433/868 LoRa gateways) and Web-UI."
       },
       {
         env: "esp_sensor",

@@ -60,8 +60,10 @@ static void fillGatewayWebStatus(UMWebStatusSnapshot* out) {
   out->fwdMqttCount      = gateway.forwardedMqtt();
 #if defined(UM_PLUGIN_LORA_EX)
   out->fwdLoRaCount      = gateway.mesh().wtwRouter().stats().forwardedToLoRa;
+  out->clusterBridgedCount = ms.clusterBridged + gateway.mesh().wtwRouter().stats().clusterBridged;
 #else
   out->fwdLoRaCount      = 0;
+  out->clusterBridgedCount = ms.clusterBridged;
 #endif
   out->loraTxCount       = ms.loraTxPackets;
   out->loraRxCount       = ms.loraRxPackets;
@@ -172,6 +174,7 @@ void setup() {
   webConfig.setChatSendHandler(handleGatewayChatSend);
   webConfig.setWijkDirectory(&gateway.mesh().wijkDirectory());
   webConfig.setClientDirectory(&gateway.mesh().clientDirectory());
+  webConfig.setClusterDirectory(&gateway.mesh().clusterDirectory());
   webConfig.setDiscoverHandler(handleGatewayDiscover);
   gateway.onV2Message(onGatewayV2Rx);
 

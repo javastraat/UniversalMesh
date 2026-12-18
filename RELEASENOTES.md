@@ -1,5 +1,26 @@
 # UniversalMesh Release Notes
 
+## v2.0.0-beta.4 — ESP-NOW Cluster Mode (433 ↔ 868 ↔ MQTT Bridging), LR1121 / Heltec V4 & Unified 868 MHz
+
+> **100% wire-compatible with `v2.0.0-beta.3`!** `MeshPacketV2` stays on the frozen 52B header + 188B payload layout; Cluster Sync uses new payload type `0x27` (`UM_PAYLOAD_CLUSTER_SYNC`) over local ESP-NOW only.
+
+### Highlights
+* **ESP-NOW Cluster Mode & Cross-Band Bridging (`ClusterDirectory`, `UniversalMesh`, `WTWRouter`):**
+  * Co-located Coordinators and LoRa Gateways with **Cluster Mode ON** (default) and a matching **Cluster Name** (default `"default"`) automatically discover each other every 30s via `UM_PAYLOAD_CLUSTER_SYNC` (`0x27`) over local 2.4 GHz ESP-NOW and share their transport capabilities (`433 MHz HAM`, `868 MHz ISM`, `ESP-NOW/MQTT`) plus known remote Wijk routes.
+  * **433 MHz ↔ 868 MHz Cross-Band Bridging:** A 433 MHz HAM gateway and an 868 MHz ISM gateway sitting in ESP-NOW range transparently relay transit traffic across bands (re-encrypting 433 MHz HAM frames into `lowsecc` + HMAC-SHA256 for ESP-NOW/868, while **strictly blocking** private encrypted 868 MHz channels from ever leaking onto 433 MHz amateur radio).
+  * **MQTT-First Coordinator Delivery:** Dedicated ESP-NOW-only MQTT Coordinators (`esp_coordinator` & new `esp_coordinator_c6`) participate directly in the cluster, receiving both local sensor telemetry and incoming 433/868 MHz LoRa traffic over ESP-NOW for reliable Network MQTT delivery (Goal #1), even when LoRa gateways have no Wi-Fi/MQTT configured.
+  * **Runtime Disable & Local Coordinator Fallback (`UMConfig`, `UMWebConfig`):**
+    * Toggle **Cluster Mode** OFF in `/config` to restore strict isolated Wijk mode (e.g., for LoRa bench testing or keeping neighboring Wijks separate).
+    * Toggle **LoRa WTW Radio** OFF in `/config` on any LoRa board to fall back cleanly to a local ESP-NOW ↔ MQTT Coordinator.
+    * Live **ESP-NOW Cluster Peers** table + `clusterBridged` counter added to the Status page & `/status` JSON.
+* **LR1121 & Heltec V4 Support (PR #7 by PD2EMC) + Unified 868 MHz Profile:**
+  * Added `eth_elite_wtw_868_lr1121` (LilyGO T-ETH Elite + LR1121 shield) and `heltec_v4_wtw_868` (SX1262 + auto-detected GC1109 / KCT8103L PA front end), `UM_LORA_SYNC_WORD`, and SF/BW-aware airtime estimation.
+  * Aligned all 868 MHz WTW gateways (`heltec_v4_wtw_868`, `eth_elite_wtw_868_lr1121`, `heltec_wtw_868`, `ttgo_wtw_868`) onto the unified EU 10% sub-band default (`869.556 MHz / 62.5 kHz / SF7 / CR 4/5 / sync 0x68 / 10%`) and bumped `DutyCycleTracker::MAX_RECORDS` to `256`.
+  * Added `heltec_v4_wtw_868`, `eth_elite_wtw_868_lr1121`, and `esp_coordinator_c6` to the GitHub Pages Web Flasher.
+* **Tests:** Native C++ suite expanded to **14/14 passing** (`test_cluster_directory_and_cross_band_bridging` verifies 433 ↔ 868 bridging, strict 433 HAM private-channel blocking, cluster loop prevention, cluster-off isolation, and NVS persistence).
+
+---
+
 ## v2.0.0-beta.3 — Security & Wire-Format Hardening (HMAC-SHA256 MIC, `bootCount`, `networkKey` & Web-UI CSRF/Lockout)
 
 > **Wire-Format Note:** `v2.0.0-beta.3` freezes the `MeshPacketV2` binary layout at **52-byte header + 188-byte max payload = 240 bytes** (`<= 250B` ESP-NOW; `+ 12B` HAM header = **252 bytes** `<= 255B` LoRa FIFO) to carry `bootCount` (2B) and an 8-byte truncated HMAC-SHA256 `mic[8]`. Upgrade all v2 nodes in a Wijk together; legacy v1 nodes (`MeshPacket` = 220B) remain unaffected.

@@ -11,7 +11,7 @@
 
 ![UniversalMesh v2.0.0-beta.1 LoRaEx Hero](docs/images/universalmesh_v2_hero.jpg)
 
-# UniversalMesh `v2.0.0-beta.3` — LoRaEx Edition
+# UniversalMesh `v2.0.0-beta.4` — LoRaEx Edition
 
 A lightweight, deterministic Layer-3 mesh networking protocol built on **ESP-NOW** and **LoRa (`LoRaEx`)** for ESP32 and ESP8266. UniversalMesh bridges local ultra-low-latency 2.4 GHz ESP-NOW neighborhood ("Wijk") meshes with MQTT brokers and long-range **strictly-LoRa Wijk-to-Wijk (`wtwgateway`) backbones**, featuring **MAC-based telephone-style prefix addressing**, **2-hop distance-vector next-hop routing**, **explicit client Wijk registration (last 25 active clients)**, **`lowsecc` 5-channel cryptographic isolation**, a high-priority **`112` Emergency Channel**, **5-minute Wijk Discovery with GPS coordinates**, and **433 MHz Amateur Radio (`HAM_MODE`)** compliance.
 
@@ -38,8 +38,12 @@ Just like dialing a telephone number:
 
 ---
 
-## 🚀 Key Features in `v2.0.0-beta.3`
+## 🚀 Key Features in `v2.0.0-beta.4`
 
+* **ESP-NOW Cluster Mode (433 MHz ↔ 868 MHz ↔ MQTT) & Local Coordinator Fallback (`ClusterDirectory`, `UMWebConfig`):**
+  * **MQTT-First Architecture:** Goal #1 is reliable delivery of sensor and mesh data to Network MQTT. Dedicated ESP-NOW-only Coordinators (`esp_coordinator` / `esp_coordinator_c6`) bridge local 2.4 GHz ESP-NOW traffic to MQTT, and automatically join any co-located 433 MHz / 868 MHz LoRa gateways over ESP-NOW.
+  * **Cross-Band & Multi-Gateway Clustering:** Co-located gateways with **Cluster Mode ON** (default) and matching **Cluster Name** (default `"default"`) discover each other every 30s (`0x27`), exchange remote Wijk routes, and bridge 433 MHz ↔ 868 MHz ↔ MQTT over ESP-NOW (while strictly blocking private encrypted channels from 433 MHz HAM).
+  * **Runtime Controls:** Disable **Cluster Mode** in `/config` for strict isolated Wijk operation, or disable **LoRa WTW Radio** on any LoRa board to fall back cleanly to a local ESP-NOW ↔ MQTT Coordinator.
 * **Hardened `lowsecc` Security & Frozen v2 Wire Format (`UMCrypto`, `UMConfig`, `SECURITY.md`):**
   * **Encrypt-then-MAC (`HMAC-SHA256`):** Every `MeshPacketV2` carries an 8-byte truncated HMAC-SHA256 MIC (`mic[8]`) verified in constant time before deduplication or relaying, while keeping mutable routing fields (`nextHopWijkMac`, `hops`, `ttl`) outside the MAC so multi-hop 868 MHz LoRa relays preserve sender authenticity.
   * **Nonce Freshness & Private `networkKey`:** NVS-persisted monotonic `bootCount` prevents CTR keystream reuse across reboots; a user-configurable `networkKey` cryptographically isolates Custom Channels 2–4 (while Public Ch `1` and `112` stay explicitly open-by-design — see [SECURITY.md](SECURITY.md)).
@@ -145,8 +149,9 @@ pio run -e heltec_v4_wtw_868 -t upload
 pio run -e esp_client_c6 -t upload
 pio run -e esp_client -t upload
 
-# Generic ESP32 v2 Coordinator & Deep-Sleep Sensor
+# Generic ESP32 / ESP32-C6 v2 Coordinator (ESP-NOW <-> MQTT + Cluster Mode) & Deep-Sleep Sensor
 pio run -e esp_coordinator -t upload
+pio run -e esp_coordinator_c6 -t upload
 pio run -e esp_sensor -t upload
 
 # Legacy v1 ESP32-C6 environments (backward-compatible)

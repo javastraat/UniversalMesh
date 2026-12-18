@@ -40,6 +40,7 @@
 #define UM_PAYLOAD_CLIENT_REG_ACK       0x24
 #define UM_PAYLOAD_LOCAL_WIJK_SCAN      0x25
 #define UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE  0x26
+#define UM_PAYLOAD_CLUSTER_SYNC         0x27  // ESP-NOW Cluster peer discovery & cross-band route sharing
 
 // --- V2 HEADER FLAGS (4-bit mask) ---
 #define UM_FLAG_NONE               0x00
@@ -295,6 +296,30 @@ struct __attribute__((packed)) UMClientRegPayload {
   uint8_t clientMac[6];
   char    nodeName[24];
 };
+
+// --- ESP-NOW CLUSTER SYNC BEACON (49B base + up to 6*19B = 163B <= 188B payload) ---
+#define UM_CLUSTER_FLAG_LORA_ACTIVE 0x01
+#define UM_CLUSTER_FLAG_MQTT_ONLINE 0x02
+#define UM_CLUSTER_FLAG_HAM_112     0x04
+
+struct __attribute__((packed)) UMClusterBeaconPayload {
+  uint8_t           peerMac[6];      // Coordinator / Gateway MAC
+  uint8_t           role;            // MeshRole (1=Coordinator, 2=WTW Gateway)
+  uint8_t           loraBand;        // 0=ESP-NOW/MQTT only, 1=433 MHz HAM, 2=868 MHz ISM
+  uint8_t           flags;           // UM_CLUSTER_FLAG_*
+  uint8_t           clientCount;     // Active local clients on this peer
+  uint16_t          clusterHash;     // 16-bit hash of clusterName
+  char              clusterName[16]; // Null-terminated cluster group name (default "default")
+  char              nodeName[20];    // Friendly peer name
+  uint8_t           neighborCount;   // Advertised remote Wijks reachable via this cluster peer
+  UMWijkNeighborAdv neighbors[UM_BEACON_MAX_NEIGHBORS];
+};
+
+inline size_t umClusterBeaconWireSize(uint8_t neighborCount) {
+  if (neighborCount > UM_BEACON_MAX_NEIGHBORS) neighborCount = UM_BEACON_MAX_NEIGHBORS;
+  return (sizeof(UMClusterBeaconPayload) - sizeof(UMWijkNeighborAdv) * UM_BEACON_MAX_NEIGHBORS) +
+         (size_t)neighborCount * sizeof(UMWijkNeighborAdv);
+}
 
 // --- HAM 433 MHz FRAME HELPER ---
 struct __attribute__((packed)) UMHamHeader {

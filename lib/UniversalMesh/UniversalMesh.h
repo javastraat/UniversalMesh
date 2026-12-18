@@ -14,6 +14,7 @@
 #include "UMConfig.h"
 #include "WijkDirectory.h"
 #include "ClientDirectory.h"
+#include "ClusterDirectory.h"
 
 #if defined(ESP32)
   #include <freertos/FreeRTOS.h>
@@ -34,6 +35,7 @@ struct UMMeshStats {
   uint32_t emergency112;
   uint32_t loraTxPackets;
   uint32_t loraRxPackets;
+  uint32_t clusterBridged;
   int16_t  lastLoRaRssi;
   char     lastLoRaCallsign[16];
   char     lastEvent[32];
@@ -130,6 +132,12 @@ class UniversalMesh {
     const WijkDirectory& wijkDirectory() const { return _wijkDir; }
     const WijkDirectory& localWijkDirectory() const { return _localWijkDir; }
     const ClientDirectory& clientDirectory() const { return _clientDir; }
+    const ClusterDirectory& clusterDirectory() const { return _clusterDir; }
+    bool triggerClusterSync();
+    bool isClusterModeEnabled() const { return _clusterMode; }
+    const char* clusterName() const { return _clusterName; }
+    bool isLoRaWtwEnabled() const { return _loraWtwEnabled; }
+    void setMqttOnline(bool online) { _mqttOnline = online; }
     float latitude() const { return _latitude; }
     float longitude() const { return _longitude; }
 
@@ -182,6 +190,12 @@ class UniversalMesh {
     WijkDirectory         _wijkDir;
     WijkDirectory         _localWijkDir;
     ClientDirectory       _clientDir;
+    ClusterDirectory      _clusterDir;
+    bool                  _clusterMode;
+    char                  _clusterName[16];
+    bool                  _loraWtwEnabled;
+    bool                  _ham112Relay;
+    bool                  _mqttOnline;
     uint8_t               _homeWijkMac[6];
     uint8_t               _preferredWijkMac[6];
     char                  _nodeName[24];
@@ -206,9 +220,11 @@ class UniversalMesh {
     unsigned long         _lastDiscoveryPing;
     unsigned long         _beginMs;
     unsigned long         _lastWijkDiscoveryMs;
+    unsigned long         _lastClusterSyncMs;
     unsigned long         _lastClientRegMs;
     unsigned long         _lastTxDrainMs;
     bool                  _initialWijkDiscoveryDone;
+    bool                  _initialClusterSyncDone;
     uint8_t               _meshKey[16];
     bool                  _meshKeySet;
     uint16_t              _bootCount;
@@ -245,6 +261,8 @@ class UniversalMesh {
     void handleClientRegAck(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, int16_t rssi);
     void handleLocalWijkScan(const MeshPacketV2* pkt);
     void handleLocalWijkAnnounce(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, int16_t rssi);
+    void handleClusterSync(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, int16_t rssi);
+    bool sendClusterBeacon();
     void shareKnownWijksWithLocalClient(const uint8_t clientMac[6]);
     void recordPublicChannelMessage(const char* fromLabel, const uint8_t* payload, size_t len);
     bool sendWijkBeacon(uint8_t payloadType);

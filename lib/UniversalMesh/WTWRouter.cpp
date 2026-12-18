@@ -93,7 +93,7 @@ uint32_t DutyCycleTracker::estimateAirtimeMs(size_t payloadBytes, uint8_t sf, fl
 // WTWRouter (Telephone-Style MAC Prefix Routing)
 // ============================================================================
 
-WTWRouter::WTWRouter() : _wijkDir(nullptr) {
+WTWRouter::WTWRouter() : _wijkDir(nullptr), _clusterDir(nullptr) {
   UMConfig::loadDefaults(_cfg);
   umMacSetZero(_localWijkMac);
   _public1 = UMCrypto::createPublic1Channel();
@@ -104,12 +104,14 @@ WTWRouter::WTWRouter() : _wijkDir(nullptr) {
 
 void WTWRouter::begin(const UMNodeConfig& cfg, const uint8_t localWijkMac[6],
                       const UMCryptoChannel& activeChannel,
-                      const WijkDirectory* wijkDir) {
+                      const WijkDirectory* wijkDir,
+                      const ClusterDirectory* clusterDir) {
   _cfg = cfg;
   UMConfig::sanitize(_cfg);
   umMacCopy(_localWijkMac, localWijkMac);
   _activeChannel = activeChannel;
   _wijkDir = wijkDir;
+  _clusterDir = clusterDir;
   _public1 = UMCrypto::createPublic1Channel();
   _emergency112 = UMCrypto::createEmergency112Channel();
   _seenCache.clear();
@@ -151,6 +153,15 @@ bool WTWRouter::routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool f
     return false;
   }
 
+  // Cluster Mode: if targetWijkMac is a co-located ESP-NOW cluster peer, keep it on ESP-NOW!
+  bool clusterActive = _cfg.clusterMode && (_clusterDir != nullptr);
+  if (clusterActive && !isEmergency && !forceEscalation &&
+      !umMacIsBroadcast(pkt.targetWijkMac) &&
+      _clusterDir->find(pkt.targetWijkMac) != nullptr) {
+    _stats.droppedPolicy++;
+    return false;
+  }
+
   MeshPacketV2 outPkt = pkt;
   if (isEmergency) {
     umSetFlag(&outPkt, UM_FLAG_PRIORITY_EMERGENCY);
@@ -162,10 +173,15 @@ bool WTWRouter::routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool f
     // Distance-Vector next-hop lookup:
     // - Direct 1-hop Wijk -> nextHop = targetWijkMac (direct delivery)
     // - Known 2..3-hop Wijk -> nextHop = route.nextHopMac (directed forwarding)
+    // - Cluster peer owns the route (e.g. other LoRa band) -> let that cluster peer transmit!
     // - Unknown Wijk / Broadcast -> nextHop = FF:FF:FF:FF:FF:FF (controlled flood)
     uint8_t resolvedNextHop[6];
     if (!umMacIsBroadcast(outPkt.targetWijkMac) &&
         _wijkDir && _wijkDir->resolveNextHop(outPkt.targetWijkMac, resolvedNextHop)) {
+      if (clusterActive && _clusterDir->find(resolvedNextHop) != nullptr) {
+        _stats.droppedNotNextHop++;
+        return false;
+      }
       umMacCopy(outPkt.nextHopWijkMac, resolvedNextHop);
     } else {
       umMacSetBroadcast(outPkt.nextHopWijkMac);
@@ -255,8 +271,14 @@ bool WTWRouter::routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool r
     return false;
   }
 
-  // Loop prevention: drop packets originating from our own Wijk returning over LoRa
+  // Loop prevention: drop packets originating from our own Wijk or co-located Cluster Peers returning over LoRa
+  bool clusterActive = _cfg.clusterMode && (_clusterDir != nullptr);
   if (!umMacIsZero(_localWijkMac) && umMacEqual(pkt.originWijkMac, _localWijkMac)) {
+    _stats.droppedLoopOrDup++;
+    return false;
+  }
+  if (clusterActive && !umMacIsZero(pkt.originWijkMac) &&
+      _clusterDir->find(pkt.originWijkMac) != nullptr) {
     _stats.droppedLoopOrDup++;
     return false;
   }
@@ -289,12 +311,40 @@ bool WTWRouter::routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool r
   }
 
   _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs);
+  bool forMyClusterPeer = clusterActive && !umMacIsZero(pkt.targetWijkMac) &&
+                          !umMacIsBroadcast(pkt.targetWijkMac) &&
+                          (_clusterDir->find(pkt.targetWijkMac) != nullptr);
   bool forMyWijk = isEmergency ||
                    umMacIsBroadcast(pkt.targetWijkMac) ||
                    umMacIsZero(pkt.targetWijkMac) ||
-                   umMacEqual(pkt.targetWijkMac, _localWijkMac);
+                   umMacEqual(pkt.targetWijkMac, _localWijkMac) ||
+                   forMyClusterPeer;
 
-  if (forMyWijk) {
+  // Multi-hop LoRa relay & ESP-NOW Cluster cross-band bridging decision
+  bool wantsRelay = !umMacEqual(pkt.targetWijkMac, _localWijkMac) &&
+                    !forMyClusterPeer &&
+                    umCanRelayLoRa(&pkt) &&
+                    (isEmergency || umHasFlag(&pkt, UM_FLAG_WTW_ROUTABLE));
+  bool addressedToOtherHop = !isEmergency &&
+                             !umMacIsZero(pkt.nextHopWijkMac) &&
+                             !umMacIsBroadcast(pkt.nextHopWijkMac) &&
+                             !umMacEqual(pkt.nextHopWijkMac, _localWijkMac);
+
+  // Check if next hop for a transit packet is a co-located ESP-NOW Cluster Peer (e.g. 433 <-> 868 bridge!)
+  uint8_t resolvedNextHop[6];
+  umMacSetBroadcast(resolvedNextHop);
+  bool nextHopIsClusterPeer = false;
+  if (wantsRelay && !addressedToOtherHop && !isEmergency && !umMacIsBroadcast(pkt.targetWijkMac) &&
+      _wijkDir && _wijkDir->resolveNextHop(pkt.targetWijkMac, resolvedNextHop)) {
+    nextHopIsClusterPeer = clusterActive && (_clusterDir->find(resolvedNextHop) != nullptr);
+  }
+
+  // Bridge transit packets onto local ESP-NOW when Cluster Mode is active and cluster peers exist
+  bool clusterHasPeers = clusterActive && (_clusterDir->count() > 0);
+  bool bridgeViaCluster = clusterHasPeers && wantsRelay && !addressedToOtherHop;
+
+  bool injectToLocalEspNow = forMyWijk || bridgeViaCluster;
+  if (injectToLocalEspNow) {
     MeshPacketV2 localPkt = pkt;
     if (rxFromHam && umHasFlag(&localPkt, UM_FLAG_UNENCRYPTED_HAM)) {
       const UMCryptoChannel* targetCh = nullptr;
@@ -317,21 +367,19 @@ bool WTWRouter::routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool r
       return false;
     }
     _stats.injectedToMesh++;
+    if (bridgeViaCluster || forMyClusterPeer) {
+      _stats.clusterBridged++;
+    }
   }
 
-  // Multi-hop LoRa relay when addressed to another Wijk or broadcast (112 / discovery)
-  bool wantsRelay = !umMacEqual(pkt.targetWijkMac, _localWijkMac) &&
-                    umCanRelayLoRa(&pkt) &&
-                    (isEmergency || umHasFlag(&pkt, UM_FLAG_WTW_ROUTABLE));
   bool shouldRelayLoRa = false;
   if (wantsRelay) {
-    // Directed Next-Hop Filter: if another Wijk was explicitly chosen as next hop, stay silent!
-    bool addressedToOtherHop = !isEmergency &&
-                               !umMacIsZero(pkt.nextHopWijkMac) &&
-                               !umMacIsBroadcast(pkt.nextHopWijkMac) &&
-                               !umMacEqual(pkt.nextHopWijkMac, _localWijkMac);
     if (addressedToOtherHop) {
       _stats.droppedNotNextHop++;
+    } else if (nextHopIsClusterPeer) {
+      // Handed off over ESP-NOW to the cluster peer that owns the next hop (e.g. 433 -> 868);
+      // do not waste airtime re-transmitting on this LoRa band.
+      shouldRelayLoRa = true;
     } else {
       bool hamMode = (_cfg.loraBand == 1);
       bool allowRelay = true;
@@ -347,11 +395,9 @@ bool WTWRouter::routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool r
       if (allowRelay) {
         MeshPacketV2 relayPkt = pkt;
         umIncrementHopCount(&relayPkt);
-        // Resolve the next hop from THIS Wijk's own routing table (direct delivery or next hop!)
-        uint8_t nextHop[6];
         if (!isEmergency && !umMacIsBroadcast(relayPkt.targetWijkMac) &&
-            _wijkDir && _wijkDir->resolveNextHop(relayPkt.targetWijkMac, nextHop)) {
-          umMacCopy(relayPkt.nextHopWijkMac, nextHop);
+            !umMacIsBroadcast(resolvedNextHop)) {
+          umMacCopy(relayPkt.nextHopWijkMac, resolvedNextHop);
         } else {
           umMacSetBroadcast(relayPkt.nextHopWijkMac);
         }
@@ -363,5 +409,5 @@ bool WTWRouter::routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool r
     }
   }
 
-  return forMyWijk || shouldRelayLoRa;
+  return injectToLocalEspNow || shouldRelayLoRa;
 }

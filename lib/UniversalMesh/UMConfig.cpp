@@ -42,6 +42,9 @@ void UMConfig::loadDefaults(UMNodeConfig& cfg) {
   cfg.maxLoRaHops = (uint8_t)UM_DEFAULT_MAX_LORA_HOPS;
   cfg.wifiChannel = (uint8_t)UM_DEFAULT_WIFI_CHANNEL;
   cfg.hamEmergency112Relay = (UM_DEFAULT_HAM_112_RELAY != 0);
+  cfg.clusterMode = (UM_DEFAULT_CLUSTER_MODE != 0);
+  safeCopyStr(cfg.clusterName, sizeof(cfg.clusterName), UM_DEFAULT_CLUSTER_NAME);
+  cfg.loraWtwEnabled = (UM_DEFAULT_LORA_WTW_ENABLED != 0);
   safeCopyStr(cfg.webUser, sizeof(cfg.webUser), UM_DEFAULT_WEB_USER);
   safeCopyStr(cfg.webPass, sizeof(cfg.webPass), UM_DEFAULT_WEB_PASS);
   cfg.networkKey[0] = '\0';
@@ -90,6 +93,10 @@ void UMConfig::sanitize(UMNodeConfig& cfg) {
   cfg.nodeName[sizeof(cfg.nodeName) - 1] = '\0';
   cfg.preferredWijkMac[sizeof(cfg.preferredWijkMac) - 1] = '\0';
   cfg.callsign[sizeof(cfg.callsign) - 1] = '\0';
+  cfg.clusterName[sizeof(cfg.clusterName) - 1] = '\0';
+  if (cfg.clusterName[0] == '\0') {
+    safeCopyStr(cfg.clusterName, sizeof(cfg.clusterName), UM_DEFAULT_CLUSTER_NAME);
+  }
   cfg.webUser[sizeof(cfg.webUser) - 1] = '\0';
   cfg.webPass[sizeof(cfg.webPass) - 1] = '\0';
   cfg.networkKey[sizeof(cfg.networkKey) - 1] = '\0';
@@ -211,6 +218,9 @@ bool UMConfig::load() {
   _cfg.maxLoRaHops          = prefs.isKey("max_hops") ? prefs.getUChar("max_hops", (uint8_t)UM_DEFAULT_MAX_LORA_HOPS) : (uint8_t)UM_DEFAULT_MAX_LORA_HOPS;
   _cfg.wifiChannel          = prefs.isKey("wifi_ch")  ? prefs.getUChar("wifi_ch", (uint8_t)UM_DEFAULT_WIFI_CHANNEL) : (uint8_t)UM_DEFAULT_WIFI_CHANNEL;
   _cfg.hamEmergency112Relay = prefs.isKey("ham_112")  ? prefs.getBool("ham_112", UM_DEFAULT_HAM_112_RELAY != 0) : (UM_DEFAULT_HAM_112_RELAY != 0);
+  _cfg.clusterMode          = prefs.isKey("cl_en")    ? prefs.getBool("cl_en", UM_DEFAULT_CLUSTER_MODE != 0) : (UM_DEFAULT_CLUSTER_MODE != 0);
+  getStr("cl_nm", UM_DEFAULT_CLUSTER_NAME, _cfg.clusterName, sizeof(_cfg.clusterName));
+  _cfg.loraWtwEnabled       = prefs.isKey("lora_en")  ? prefs.getBool("lora_en", UM_DEFAULT_LORA_WTW_ENABLED != 0) : (UM_DEFAULT_LORA_WTW_ENABLED != 0);
 
   for (int i = 0; i < UM_MAX_CHANNELS; i++) {
     char kEn[10], kId[10], kSl[10], kMq[10];
@@ -279,6 +289,9 @@ bool UMConfig::save() {
   prefs.putUChar("max_hops", _cfg.maxLoRaHops);
   prefs.putUChar("wifi_ch", _cfg.wifiChannel);
   prefs.putBool("ham_112", _cfg.hamEmergency112Relay);
+  prefs.putBool("cl_en", _cfg.clusterMode);
+  prefs.putString("cl_nm", _cfg.clusterName);
+  prefs.putBool("lora_en", _cfg.loraWtwEnabled);
 
   for (int i = 0; i < UM_MAX_CHANNELS; i++) {
     char kEn[10], kId[10], kSl[10], kMq[10];

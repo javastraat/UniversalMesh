@@ -36,6 +36,9 @@ struct UMNodeConfig {
   uint8_t       maxLoRaHops;          // Max LoRa hops (default 3)
   uint8_t       wifiChannel;          // Preferred ESP-NOW / Wi-Fi channel (1..13)
   bool          hamEmergency112Relay; // Allow decrypted 112 relay on 433 MHz HAM band
+  bool          clusterMode;          // Enable ESP-NOW Cluster Mode (433 <-> 868 <-> MQTT bridging)
+  char          clusterName[16];      // Cluster group name (default "default"); peers must match
+  bool          loraWtwEnabled;       // Enable LoRa WTW radio; false = fall back to local ESP-NOW/MQTT coordinator
   char          webUser[24];          // HTTP Basic Auth username (default "admin")
   char          webPass[24];          // HTTP Basic Auth password (default "admin")
   char          networkKey[33];       // Per-network secret for Custom Channels 2..4 (NVS)

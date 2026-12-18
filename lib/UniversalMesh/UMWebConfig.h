@@ -5,6 +5,7 @@
 #include "UMConfig.h"
 #include "WijkDirectory.h"
 #include "ClientDirectory.h"
+#include "ClusterDirectory.h"
 
 #if defined(ESP32) && defined(UM_FEATURE_WEBCONFIG)
   #include <Arduino.h>
@@ -30,6 +31,7 @@ struct UMWebStatusSnapshot {
   uint32_t    fwdMeshCount;
   uint32_t    fwdMqttCount;
   uint32_t    fwdLoRaCount;
+  uint32_t    clusterBridgedCount;
   uint32_t    loraTxCount;
   uint32_t    loraRxCount;
   int16_t     lastLoRaRssi;
@@ -88,6 +90,7 @@ class UMWebConfig {
     void setWijkDirectory(const WijkDirectory* dir) { _wijkDir = dir; }
     void setLocalWijkDirectory(const WijkDirectory* dir) { _localWijkDir = dir; }
     void setClientDirectory(const ClientDirectory* dir) { _clientDir = dir; }
+    void setClusterDirectory(const ClusterDirectory* dir) { _clusterDir = dir; }
     void setDiscoverHandler(UMWebDiscoverHandler handler) { _discoverHandler = handler; }
     void setRegisterWijkHandler(UMWebRegisterWijkHandler handler) { _registerWijkHandler = handler; }
     void setLocalMac(const uint8_t mac[6]) { umMacCopy(_localMac, mac); }
@@ -124,6 +127,7 @@ class UMWebConfig {
     const WijkDirectory*     _wijkDir;
     const WijkDirectory*     _localWijkDir;
     const ClientDirectory*   _clientDir;
+    const ClusterDirectory*  _clusterDir;
 
     UMChatMessage          _chatLog[CHAT_CAPACITY];
     size_t                 _chatWriteIdx;

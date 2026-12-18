@@ -21,6 +21,7 @@ UMWebConfig::UMWebConfig()
     _wijkDir(nullptr),
     _localWijkDir(nullptr),
     _clientDir(nullptr),
+    _clusterDir(nullptr),
     _chatWriteIdx(0),
     _chatCount(0),
     _nextChatId(1),
@@ -418,6 +419,8 @@ String UMWebConfig::buildStatusHtml() {
   if (cfg.role != 0) {
     html += F("<div class='card'><h2>Active Registered Clients (Last 25)</h2>"
               "<div id='clientbox'><small style='color:#8b949e'>No clients registered yet.</small></div></div>");
+    html += F("<div class='card'><h2>ESP-NOW Cluster Peers (433 &harr; 868 &harr; MQTT)</h2>"
+              "<div id='clusterbox'><small style='color:#8b949e'>No cluster peers heard yet.</small></div></div>");
   } else {
     html += F("<div class='card'><div class='row' style='justify-content:space-between;margin-bottom:6px'>"
               "<h2 style='margin:0'>Local Wijks — Register Client</h2>"
@@ -492,9 +495,9 @@ String UMWebConfig::buildStatusHtml() {
             "?('<b>Client MAC:</b> <span class=\"mono\">'+esc(d.myMac)+'</span> | <b>Home Wijk:</b> '+(d.registered?('<span class=\"mono\">'+esc(d.homeWijkMac)+'</span> ('+esc(d.homeWijkName||'')+')'):'<span style=\"color:#f0883e\">Registering...</span>'))"
             ":('<b>Wijk ID (MAC):</b> <span class=\"mono\">'+esc(d.myMac)+'</span> | <b>Clients:</b> '+d.activeClientCount+'/25');"
             "document.getElementById('statbox').innerHTML=idLine+'<br>'"
-            "+'<b>WiFi:</b> '+(d.wifiConnected?esc(d.ip):'OFF')+' (Ch '+d.wifiChannel+') | <b>MQTT:</b> '+(d.mqttConnected?'OK':'OFF')+' | <b>WTW:</b> '+(d.strictLoRaWtw?'Strict LoRa':'Hybrid')+'<br>'"
-            "+'<b>Mesh:</b> TX '+d.tx+' | RX '+d.rx+' | Fwd Mesh '+d.fwdMesh+' | Fwd MQTT '+d.fwdMqtt+' | 112: '+d.emergency112+'<br>'"
-            "+'<b>LoRa:</b> TX '+d.loraTx+' | RX '+d.loraRx+' | Fwd '+d.fwdLoRa+' | RSSI '+d.lastLoRaRssi+' dBm'+(d.lastLoRaCallsign?(' ('+esc(d.lastLoRaCallsign)+')'):'')+'<br>'"
+            "+'<b>WiFi:</b> '+(d.wifiConnected?esc(d.ip):'OFF')+' (Ch '+d.wifiChannel+') | <b>MQTT:</b> '+(d.mqttConnected?'OK':'OFF')+' | <b>Cluster:</b> '+(d.clusterMode?('ON ('+esc(d.clusterName)+', '+((d.clusterPeers||[]).length)+' peers)'):'OFF')+'<br>'"
+            "+'<b>Mesh:</b> TX '+d.tx+' | RX '+d.rx+' | Fwd Mesh '+d.fwdMesh+' | Fwd MQTT '+d.fwdMqtt+' | Cluster '+d.clusterBridged+' | 112: '+d.emergency112+'<br>'"
+            "+'<b>LoRa:</b> '+(d.loraWtwEnabled?('TX '+d.loraTx+' | RX '+d.loraRx+' | Fwd '+d.fwdLoRa+' | RSSI '+d.lastLoRaRssi+' dBm'+(d.lastLoRaCallsign?(' ('+esc(d.lastLoRaCallsign)+')'):'')):'Disabled (Local Coordinator fallback)')+'<br>'"
             "+'<b>Last Event:</b> '+esc(d.lastEvent)+' &nbsp;<a href=\"/status\" style=\"color:#58a6ff\">[JSON]</a>';"
             "const pub=d.lastPublicMsg?('<b>['+esc(d.lastPublicFrom||'?')+']</b> '+esc(d.lastPublicMsg)):'No Channel 1 message yet.';"
             "document.getElementById('pubbox').innerHTML=pub;"
@@ -508,6 +511,11 @@ String UMWebConfig::buildStatusHtml() {
             "if(cb){if(!d.activeClients||!d.activeClients.length){cb.innerHTML='<small style=\"color:#8b949e\">No clients registered yet.</small>';}"
             "else{cb.innerHTML='<table><tr><th>Client MAC</th><th>Name</th><th>Msgs</th><th>Age</th></tr>'+d.activeClients.map(c=>"
             "'<tr><td class=\"mono\"><b>'+esc(c.mac)+'</b></td><td>'+esc(c.name||'-')+'</td><td>'+c.msgs+'</td><td>'+c.ageSec+'s</td></tr>').join('')+'</table>';}}"
+            "const clb=document.getElementById('clusterbox');"
+            "if(clb){if(!d.clusterMode){clb.innerHTML='<small style=\"color:#8b949e\">Cluster Mode disabled (strict isolated Wijk mode). Enable in /config.</small>';}"
+            "else if(!d.clusterPeers||!d.clusterPeers.length){clb.innerHTML='<small style=\"color:#8b949e\">Cluster \"'+esc(d.clusterName)+'\" active — waiting for co-located 433/868/MQTT peers on Ch '+d.wifiChannel+'...</small>';}"
+            "else{clb.innerHTML='<table><tr><th>Peer MAC</th><th>Name</th><th>Band / Transport</th><th>MQTT</th><th>RSSI</th><th>Age</th></tr>'+d.clusterPeers.map(p=>"
+            "'<tr><td class=\"mono\"><b>'+esc(p.mac)+'</b></td><td>'+esc(p.name||'-')+'</td><td>'+esc(p.band)+'</td><td>'+(p.mqtt?'<b style=\"color:#3fb950\">OK</b>':'-')+'</td><td>'+p.rssi+' dBm</td><td>'+p.ageSec+'s</td></tr>').join('')+'</table>';}}"
             "const dl=document.getElementById('clientList');"
             "if(dl&&d.activeClients){dl.innerHTML=d.activeClients.map(c=>'<option value=\"'+esc(c.mac)+'\">'+esc(c.name||c.mac)+'</option>').join('');}"
             "const wb=document.getElementById('wijkbox');"
@@ -595,6 +603,21 @@ String UMWebConfig::buildConfigHtml(const char* statusMsg) {
   html += "<label class='chk' style='margin-top:24px'><input type='checkbox' name='ham112' value='1'";
   if (cfg.hamEmergency112Relay) html += " checked";
   html += F("> 433 MHz 112 Relay</label></div></div>");
+
+  // ESP-NOW Cluster Mode & LoRa WTW Fallback Card (Coordinators & Gateways)
+  if (cfg.role != 0) {
+    html += F("<div class='card'><h2>ESP-NOW Cluster Mode &amp; LoRa WTW</h2>");
+    html += F("<label class='chk'><input type='checkbox' name='clusterMode' value='1'");
+    if (cfg.clusterMode) html += " checked";
+    html += F("> Enable ESP-NOW Cluster Mode (bridge co-located 433 MHz, 868 MHz &amp; MQTT coordinators)</label>");
+    html += "<label>Cluster Name (co-located peers must match)<input type='text' name='clusterName' maxlength='15' value='" + htmlEscape(cfg.clusterName) + "'></label>";
+    if (cfg.loraBand != 0) {
+      html += F("<label class='chk'><input type='checkbox' name='loraWtwEnabled' value='1'");
+      if (cfg.loraWtwEnabled) html += " checked";
+      html += F("> Enable LoRa WTW Radio (uncheck to fall back to local ESP-NOW / MQTT Coordinator)</label>");
+    }
+    html += F("</div>");
+  }
 
   // 5-Channel Configuration Card
   html += F("<div class='card'><h2>Channels (Up to 5: Public 1, Emergency 112, + 3 Custom)</h2>");
@@ -739,6 +762,9 @@ void UMWebConfig::handleStatusJson() {
   json += "\"lat\":" + String(cfg.latitude, 6) + ",";
   json += "\"lon\":" + String(cfg.longitude, 6) + ",";
   json += "\"ham112\":" + String(cfg.hamEmergency112Relay ? "true" : "false") + ",";
+  json += "\"clusterMode\":" + String(cfg.clusterMode ? "true" : "false") + ",";
+  json += "\"clusterName\":\"" + jsonEscape(cfg.clusterName) + "\",";
+  json += "\"loraWtwEnabled\":" + String(cfg.loraWtwEnabled ? "true" : "false") + ",";
   json += "\"hasNetworkKey\":" + String(cfg.networkKey[0] ? "true" : "false") + ",";
   json += "\"lockStatusPage\":" + String(cfg.lockStatusPage ? "true" : "false") + ",";
   json += "\"wifiConnected\":" + String(st.wifiConnected ? "true" : "false") + ",";
@@ -750,6 +776,7 @@ void UMWebConfig::handleStatusJson() {
   json += "\"fwdMesh\":" + String((unsigned long)st.fwdMeshCount) + ",";
   json += "\"fwdMqtt\":" + String((unsigned long)st.fwdMqttCount) + ",";
   json += "\"fwdLoRa\":" + String((unsigned long)st.fwdLoRaCount) + ",";
+  json += "\"clusterBridged\":" + String((unsigned long)st.clusterBridgedCount) + ",";
   json += "\"loraTx\":" + String((unsigned long)st.loraTxCount) + ",";
   json += "\"loraRx\":" + String((unsigned long)st.loraRxCount) + ",";
   json += "\"lastLoRaRssi\":" + String((int)st.lastLoRaRssi) + ",";
@@ -773,6 +800,29 @@ void UMWebConfig::handleStatusJson() {
       json += "{\"mac\":\"" + String(cMac) + "\"" +
               ",\"name\":\"" + jsonEscape(c->nodeName) + "\"" +
               ",\"msgs\":" + String((unsigned long)c->msgCount) +
+              ",\"ageSec\":" + String((unsigned long)ageSec) + "}";
+    }
+  }
+  json += "],";
+
+  json += "\"clusterPeers\":[";
+  if (_clusterDir) {
+    for (size_t i = 0; i < _clusterDir->count(); i++) {
+      const UMClusterPeerEntry* p = _clusterDir->at(i);
+      if (!p) continue;
+      if (i > 0) json += ",";
+      char pMac[18];
+      umMacToString(p->peerMac, pMac);
+      const char* bandLbl = (p->loraBand == 1 && p->loraWtwActive) ? "433 MHz HAM"
+                          : ((p->loraBand == 2 && p->loraWtwActive) ? "868 MHz ISM" : "ESP-NOW / MQTT");
+      uint32_t ageSec = (uint32_t)(now - p->lastSeenMs) / 1000UL;
+      json += "{\"mac\":\"" + String(pMac) + "\"" +
+              ",\"name\":\"" + jsonEscape(p->nodeName) + "\"" +
+              ",\"band\":\"" + String(bandLbl) + "\"" +
+              ",\"mqtt\":" + String(p->mqttConnected ? "true" : "false") +
+              ",\"lora\":" + String(p->loraWtwActive ? "true" : "false") +
+              ",\"clients\":" + String((unsigned)p->clientCount) +
+              ",\"rssi\":" + String((int)p->rssi) +
               ",\"ageSec\":" + String((unsigned long)ageSec) + "}";
     }
   }
@@ -979,6 +1029,20 @@ void UMWebConfig::handleSave() {
     next.wifiChannel = (uint8_t)constrain(_server.arg("wifiCh").toInt(), 1, 13);
   }
   next.hamEmergency112Relay = _server.hasArg("ham112");
+  if (next.role != 0) {
+    next.clusterMode = _server.hasArg("clusterMode");
+    if (_server.hasArg("clusterName")) {
+      String cn = _server.arg("clusterName");
+      cn.trim();
+      if (cn.length() > 0) {
+        strncpy(next.clusterName, cn.c_str(), sizeof(next.clusterName) - 1);
+        next.clusterName[sizeof(next.clusterName) - 1] = '\0';
+      }
+    }
+    if (next.loraBand != 0) {
+      next.loraWtwEnabled = _server.hasArg("loraWtwEnabled");
+    }
+  }
 
   // Save 5-channel slots
   for (int i = 0; i < UM_MAX_CHANNELS; i++) {

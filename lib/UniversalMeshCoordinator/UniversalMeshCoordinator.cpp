@@ -80,16 +80,20 @@ bool UniversalMeshCoordinator::beginGateway(const UMNodeConfig& cfg,
     configTime(0, 0, "pool.ntp.org");
   }
 
-  if (!_mesh.begin(cfg.wifiChannel, MESH_WTW_GATEWAY)) {
+  MeshRole initialRole = _cfg.loraWtwEnabled ? MESH_WTW_GATEWAY : MESH_COORDINATOR;
+  if (!_mesh.begin(cfg.wifiChannel, initialRole)) {
     UM_DEBUG_PRINTLN("[GATEWAY] FATAL: ESP-NOW Init Failed!");
     return false;
   }
 
+  _mesh.configureFromConfig(_cfg);
   _mesh.onReceive(meshCallbackWrapper);
   _mesh.onReceiveV2(meshV2CallbackWrapper);
 
-  if (!_mesh.enableLoRaEx(cfg)) {
-    UM_DEBUG_PRINTLN("[GATEWAY] WARNING: LoRaEx failed to initialize; running ESP-NOW only.");
+  if (!_cfg.loraWtwEnabled) {
+    UM_DEBUG_PRINTLN("[GATEWAY] LoRa WTW disabled in config -> running as local ESP-NOW/MQTT Coordinator.");
+  } else if (!_mesh.enableLoRaEx(_cfg)) {
+    UM_DEBUG_PRINTLN("[GATEWAY] WARNING: LoRaEx failed to initialize; running as local ESP-NOW/MQTT Coordinator.");
   } else {
     UM_DEBUG_PRINTLN("[GATEWAY] WTW Gateway Online (ESP-NOW + LoRaEx).");
   }
@@ -98,6 +102,7 @@ bool UniversalMeshCoordinator::beginGateway(const UMNodeConfig& cfg,
 #endif
 
 void UniversalMeshCoordinator::update() {
+  _mesh.setMqttOnline(_mqttEnabled && _mqtt.connected());
   _mesh.update();
 
   if (_mqttEnabled && WiFi.status() == WL_CONNECTED) {

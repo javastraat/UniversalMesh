@@ -45,6 +45,7 @@ static void fillWebStatus(UMWebStatusSnapshot* out) {
   out->fwdMeshCount      = ms.forwardedMesh;
   out->fwdMqttCount      = bridge.forwardedMqtt();
   out->fwdLoRaCount      = 0;
+  out->clusterBridgedCount = ms.clusterBridged;
   out->emergency112Count = ms.emergency112;
   out->lastEvent         = ms.lastEvent;
   out->lastPublicMsg     = ms.lastPublicMsg;
@@ -144,6 +145,7 @@ void setup() {
   webConfig.setChatSendHandler(handleWebChatSend);
   webConfig.setWijkDirectory(&bridge.mesh().wijkDirectory());
   webConfig.setClientDirectory(&bridge.mesh().clientDirectory());
+  webConfig.setClusterDirectory(&bridge.mesh().clusterDirectory());
   webConfig.setDiscoverHandler(handleWebDiscover);
   bridge.onV2Message(onCoordV2Rx);
 

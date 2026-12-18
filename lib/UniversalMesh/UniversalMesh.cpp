@@ -5,7 +5,11 @@
 uint8_t UniversalMesh::_coordinatorMac[6] = {0};
 
 UniversalMesh::UniversalMesh()
-  : _registeredWithWijk(false),
+  : _clusterMode(UM_DEFAULT_CLUSTER_MODE != 0),
+    _loraWtwEnabled(UM_DEFAULT_LORA_WTW_ENABLED != 0),
+    _ham112Relay(UM_DEFAULT_HAM_112_RELAY != 0),
+    _mqttOnline(false),
+    _registeredWithWijk(false),
     _initialLocalScanDone(false),
     _maxLoRaHops(UM_DEFAULT_MAX_LORA_HOPS),
     _loraBand(UM_ACTIVE_LORA_BAND),
@@ -19,9 +23,11 @@ UniversalMesh::UniversalMesh()
     _lastDiscoveryPing(0),
     _beginMs(0),
     _lastWijkDiscoveryMs(0),
+    _lastClusterSyncMs(0),
     _lastClientRegMs(0),
     _lastTxDrainMs(0),
     _initialWijkDiscoveryDone(false),
+    _initialClusterSyncDone(false),
     _meshKeySet(false),
     _bootCount(1),
     _msgSeq(0),
@@ -40,6 +46,8 @@ UniversalMesh::UniversalMesh()
   memset(_homeWijkName, 0, sizeof(_homeWijkName));
   strncpy(_nodeName, UM_DEFAULT_NODE_NAME, sizeof(_nodeName) - 1);
   _nodeName[sizeof(_nodeName) - 1] = '\0';
+  strncpy(_clusterName, UM_DEFAULT_CLUSTER_NAME, sizeof(_clusterName) - 1);
+  _clusterName[sizeof(_clusterName) - 1] = '\0';
   memset(_meshKey, 0, sizeof(_meshKey));
   memset(_coordinatorMac, 0, sizeof(_coordinatorMac));
   memset(&_stats, 0, sizeof(_stats));
@@ -69,8 +77,10 @@ bool UniversalMesh::begin(uint8_t channel, MeshRole role) {
   _espNow.getLocalMac(_myMac);
   _beginMs = millis();
   _lastWijkDiscoveryMs = _beginMs;
+  _lastClusterSyncMs = _beginMs;
   _lastClientRegMs = 0;
   _initialWijkDiscoveryDone = false;
+  _initialClusterSyncDone = false;
   _initialLocalScanDone = false;
 
   if (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY) {
@@ -154,6 +164,14 @@ void UniversalMesh::configureFromConfig(const UMNodeConfig& cfg) {
   _loraBand    = cfg.loraBand;
   _latitude    = cfg.latitude;
   _longitude   = cfg.longitude;
+  _clusterMode = cfg.clusterMode;
+  _loraWtwEnabled = cfg.loraWtwEnabled;
+  _ham112Relay = cfg.hamEmergency112Relay;
+  strncpy(_clusterName, cfg.clusterName[0] ? cfg.clusterName : UM_DEFAULT_CLUSTER_NAME, sizeof(_clusterName) - 1);
+  _clusterName[sizeof(_clusterName) - 1] = '\0';
+  if (!_clusterMode) {
+    _clusterDir.clear();
+  }
 
   uint8_t prefMac[6] = {0};
   if (cfg.preferredWijkMac[0] && umParseMacString(cfg.preferredWijkMac, prefMac) &&
@@ -374,7 +392,8 @@ bool UniversalMesh::sendV2Dial(const char* channelId,
                            payloadType == UM_PAYLOAD_CLIENT_REG_REQ ||
                            payloadType == UM_PAYLOAD_CLIENT_REG_ACK ||
                            payloadType == UM_PAYLOAD_LOCAL_WIJK_SCAN ||
-                           payloadType == UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE);
+                           payloadType == UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE ||
+                           payloadType == UM_PAYLOAD_CLUSTER_SYNC);
   if (isPublic1 && !isControlPayload) {
     recordPublicChannelMessage("LOCAL", payload, len);
   }
@@ -383,9 +402,11 @@ bool UniversalMesh::sendV2Dial(const char* channelId,
   }
 
   // Push to local ESP-NOW unless this is a WTW Gateway sending strictly to a single remote Wijk
+  // with Cluster Mode off (or no co-located cluster peers present).
   bool sendLocalEspNow = true;
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX) && UM_STRICT_WTW_LORA
-  if (_loraActive && wtwRoutable && !is112 && !umMacIsBroadcast(effectiveTargetWijk)) {
+  if (_loraActive && wtwRoutable && !is112 && !umMacIsBroadcast(effectiveTargetWijk) &&
+      !(_clusterMode && _clusterDir.count() > 0)) {
     sendLocalEspNow = false; // Strictly LoRa for remote-prefix WTW traffic from Gateway
   }
 #endif
@@ -817,12 +838,122 @@ bool UniversalMesh::triggerWijkDiscovery() {
     scanLocalWijks();
     return registerWithLocalWijk();
   }
+  if (_clusterMode) {
+    sendClusterBeacon();
+  }
   _lastWijkDiscoveryMs = millis();
   char macStr[18];
   umMacToString(_myMac, macStr);
   UM_DEBUG_PRINTF("[WIJK-DISC] Broadcasting discovery from Wijk %s '%s' (%.5f, %.5f)\n",
                   macStr, _nodeName, _latitude, _longitude);
   return sendWijkBeacon(UM_PAYLOAD_WIJK_DISCOVERY_REQ);
+}
+
+bool UniversalMesh::triggerClusterSync() {
+  if (!_clusterMode || _role == MESH_NODE) return false;
+  return sendClusterBeacon();
+}
+
+bool UniversalMesh::sendClusterBeacon() {
+  if (!_clusterMode || _role == MESH_NODE || !_espNow.isReady()) return false;
+  _lastClusterSyncMs = millis();
+
+  UMClusterBeaconPayload cb;
+  memset(&cb, 0, sizeof(cb));
+  umMacCopy(cb.peerMac, _myMac);
+  cb.role = (uint8_t)_role;
+  bool loraUp = false;
+#if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
+  loraUp = _loraActive && _loraWtwEnabled;
+#endif
+  cb.loraBand = loraUp ? _loraBand : 0;
+  cb.flags = 0;
+  if (loraUp)       cb.flags |= UM_CLUSTER_FLAG_LORA_ACTIVE;
+  if (_mqttOnline)  cb.flags |= UM_CLUSTER_FLAG_MQTT_ONLINE;
+  if (_ham112Relay) cb.flags |= UM_CLUSTER_FLAG_HAM_112;
+  cb.clientCount = (uint8_t)_clientDir.count();
+  cb.clusterHash = UMCrypto::computeChannelHash(_clusterName, "cluster");
+  strncpy(cb.clusterName, _clusterName, sizeof(cb.clusterName) - 1);
+  strncpy(cb.nodeName, _nodeName, sizeof(cb.nodeName) - 1);
+
+  // Advertise up to 6 non-cluster remote Wijks so cluster peers (433, 868, ESP-NOW MQTT) share routes
+  UMWijkNeighborAdv tmpAds[UM_BEACON_MAX_NEIGHBORS];
+  uint8_t rawCount = _wijkDir.fillNeighborAds(tmpAds, _myMac, 2);
+  uint8_t outCount = 0;
+  for (uint8_t i = 0; i < rawCount && outCount < UM_BEACON_MAX_NEIGHBORS; i++) {
+    uint8_t nh[6];
+    if (_wijkDir.resolveNextHop(tmpAds[i].wijkMac, nh) && _clusterDir.find(nh) != nullptr) {
+      continue; // Split-horizon: do not re-advertise routes learned via another cluster peer
+    }
+    if (_clusterDir.find(tmpAds[i].wijkMac) != nullptr) continue;
+    cb.neighbors[outCount++] = tmpAds[i];
+  }
+  cb.neighborCount = outCount;
+
+  size_t wireLen = umClusterBeaconWireSize(outCount);
+  MeshPacketV2 pkt;
+  uint8_t zeroMac[6] = {0};
+  umInitPacketV2(&pkt, _channels[0].channelHash, nextMessageId(),
+                 _myMac, zeroMac, 0, UM_PAYLOAD_CLUSTER_SYNC, UM_FLAG_NONE, 0, zeroMac, _bootCount);
+  umMacCopy(pkt.srcMac, _myMac);
+  umMacCopy(pkt.destMac, _broadcastMac);
+  pkt.appId = 0x00;
+  if (!UMCrypto::encryptPacketPayload(_channels[0], &pkt,
+                                      reinterpret_cast<const uint8_t*>(&cb), wireLen)) {
+    return false;
+  }
+  _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, millis());
+  return _txQueue.push(pkt, millis(), false, false);
+}
+
+void UniversalMesh::handleClusterSync(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, int16_t rssi) {
+  (void)pkt;
+  if (!_clusterMode || _role == MESH_NODE || !payload) return;
+  size_t baseSize = umClusterBeaconWireSize(0);
+  if (len < baseSize) return;
+
+  UMClusterBeaconPayload cb;
+  memset(&cb, 0, sizeof(cb));
+  memcpy(&cb, payload, baseSize);
+  cb.clusterName[sizeof(cb.clusterName) - 1] = '\0';
+  cb.nodeName[sizeof(cb.nodeName) - 1] = '\0';
+
+  if (umMacEqual(cb.peerMac, _myMac) || umMacIsZero(cb.peerMac)) return;
+  if (strcmp(cb.clusterName, _clusterName) != 0) return;
+
+  uint32_t now = millis();
+  _clusterDir.upsert(cb, now, rssi);
+
+  // Import remote Wijks reachable via this cluster peer (e.g. 868 MHz peer shares its 868 Wijks with 433/MQTT peers)
+  uint8_t nCount = cb.neighborCount;
+  if (nCount > UM_BEACON_MAX_NEIGHBORS) nCount = UM_BEACON_MAX_NEIGHBORS;
+  size_t needed = umClusterBeaconWireSize(nCount);
+  if (len >= needed && nCount > 0) {
+    const uint8_t* adBase = payload + baseSize;
+    for (uint8_t i = 0; i < nCount; i++) {
+      UMWijkNeighborAdv adv;
+      memcpy(&adv, adBase + (size_t)i * sizeof(UMWijkNeighborAdv), sizeof(adv));
+      if (umMacIsZero(adv.wijkMac) || umMacIsBroadcast(adv.wijkMac)) continue;
+      if (umMacEqual(adv.wijkMac, _myMac)) continue;
+      if (_clusterDir.find(adv.wijkMac) != nullptr) continue;
+
+      uint8_t totalHops = (uint8_t)(1 + (adv.hops == 0 ? 1 : adv.hops));
+      if (totalHops <= UM_MAX_ROUTE_HOPS) {
+        char safeName[13];
+        memcpy(safeName, adv.wijkName, 12);
+        safeName[12] = '\0';
+        _wijkDir.upsertIndirectRoute(adv.wijkMac, cb.peerMac, totalHops, safeName, now, rssi);
+      }
+    }
+  }
+
+  char pShort[9];
+  umMacToShortString(cb.peerMac, pShort);
+  UM_DEBUG_PRINTF("[CLUSTER] Peer %s '%s' band=%u mqtt=%d lora=%d routes=%u rssi=%d\n",
+                  pShort, cb.nodeName, (unsigned)cb.loraBand,
+                  (cb.flags & UM_CLUSTER_FLAG_MQTT_ONLINE) ? 1 : 0,
+                  (cb.flags & UM_CLUSTER_FLAG_LORA_ACTIVE) ? 1 : 0,
+                  (unsigned)nCount, (int)rssi);
 }
 
 void UniversalMesh::handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, int16_t rssi) {
@@ -898,12 +1029,23 @@ void UniversalMesh::handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uin
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
 bool UniversalMesh::enableLoRaEx(const UMNodeConfig& cfg) {
   configureFromConfig(cfg);
-  _wtwRouter.begin(cfg, _myMac, _activeChannel, &_wijkDir);
+  if (!cfg.loraWtwEnabled) {
+    _loraActive = false;
+    _role = MESH_COORDINATOR;
+    UM_DEBUG_PRINTLN("[LORAEX] LoRa WTW disabled in config -> falling back to local ESP-NOW/MQTT Coordinator.");
+    return false;
+  }
+  _wtwRouter.begin(cfg, _myMac, _activeChannel, &_wijkDir, &_clusterDir);
   _loraActive = _loraTask.begin(&_loraTransport, &_wtwRouter);
+  if (!_loraActive) {
+    _role = MESH_COORDINATOR;
+  }
   char macStr[18];
   umMacToString(_myMac, macStr);
-  UM_DEBUG_PRINTF("[LORAEX] Gateway start %s (band=%u wijk=%s)\n",
-                  _loraActive ? "OK" : "FAILED", (unsigned)cfg.loraBand, macStr);
+  UM_DEBUG_PRINTF("[LORAEX] Gateway start %s (band=%u wijk=%s cluster=%s/'%s')\n",
+                  _loraActive ? "OK" : "FAILED (local fallback)",
+                  (unsigned)cfg.loraBand, macStr,
+                  _clusterMode ? "ON" : "OFF", _clusterName);
   return _loraActive;
 }
 #endif
@@ -1133,18 +1275,22 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
   memset(&pkt, 0, sizeof(pkt));
   memcpy(&pkt, data, len > sizeof(MeshPacketV2) ? sizeof(MeshPacketV2) : len);
 
+  bool fromClusterPeer = _clusterMode &&
+                         (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY) &&
+                         ((mac && _clusterDir.find(mac) != nullptr) ||
+                          (!umMacIsZero(pkt.originWijkMac) && _clusterDir.find(pkt.originWijkMac) != nullptr));
+
 #if UM_STRICT_WTW_LORA
-  // Strict Wijk-to-Wijk over LoRa enforcement:
-  // - WTW Gateways NEVER accept foreign-Wijk ESP-NOW traffic (except LOCAL_WIJK_SCAN so clients can discover & switch Wijks).
-  // - Registered local clients ignore hopCount==0 foreign-Wijk ESP-NOW (except LOCAL_WIJK_ANNOUNCE / CLIENT_REG_ACK).
+  // Strict Wijk-to-Wijk over LoRa enforcement (bypassed for authenticated co-located Cluster Peers when Cluster Mode is ON):
   bool isLocalWijkControl = (pkt.payloadType == UM_PAYLOAD_LOCAL_WIJK_SCAN ||
                              pkt.payloadType == UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE ||
                              pkt.payloadType == UM_PAYLOAD_CLIENT_REG_REQ ||
-                             pkt.payloadType == UM_PAYLOAD_CLIENT_REG_ACK);
+                             pkt.payloadType == UM_PAYLOAD_CLIENT_REG_ACK ||
+                             pkt.payloadType == UM_PAYLOAD_CLUSTER_SYNC);
   bool fromForeignWijk = !umMacIsZero(pkt.originWijkMac) &&
                          !umMacIsZero(_homeWijkMac) &&
                          !umMacEqual(pkt.originWijkMac, _homeWijkMac);
-  if (fromForeignWijk && !isLocalWijkControl) {
+  if (fromForeignWijk && !isLocalWijkControl && !fromClusterPeer) {
     if (_role == MESH_WTW_GATEWAY || umGetHopCount(pkt.hops) == 0) {
       return;
     }
@@ -1175,13 +1321,15 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
                     pkt.payloadType == UM_PAYLOAD_CLIENT_REG_REQ ||
                     pkt.payloadType == UM_PAYLOAD_CLIENT_REG_ACK ||
                     pkt.payloadType == UM_PAYLOAD_LOCAL_WIJK_SCAN ||
-                    pkt.payloadType == UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE);
+                    pkt.payloadType == UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE ||
+                    pkt.payloadType == UM_PAYLOAD_CLUSTER_SYNC);
 
-  // Track active local clients automatically on Coordinator / Gateway (never add neighbor Wijk gateways)
+  // Track active local clients automatically on Coordinator / Gateway (never add neighbor Wijk gateways or cluster peers)
   if ((_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY) &&
       !isControl &&
       !umMacEqual(pkt.srcMac, _myMac) &&
       !_wijkDir.find(pkt.srcMac) &&
+      !_clusterDir.find(pkt.srcMac) &&
       (umMacIsZero(pkt.originWijkMac) || umMacEqual(pkt.originWijkMac, _myMac))) {
     _clientDir.upsert(pkt.srcMac, nullptr, millis());
   }
@@ -1236,6 +1384,8 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
         handleLocalWijkScan(&pkt);
       } else if (pkt.payloadType == UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE) {
         handleLocalWijkAnnounce(&pkt, plain, plainLen, rssi);
+      } else if (pkt.payloadType == UM_PAYLOAD_CLUSTER_SYNC) {
+        handleClusterSync(&pkt, plain, plainLen, rssi);
       } else {
         if (isPublic1) {
           char fromLbl[28];
@@ -1249,10 +1399,12 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
     }
   }
 
-  // Forward to WTW LoRa Gateway if active (WTWRouter filters local-only vs remote prefix vs 112!)
+  // Forward to WTW LoRa Gateway if active (WTWRouter filters local-only vs remote prefix vs 112 & HAM rules!)
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
-  if (_loraActive && (_role == MESH_WTW_GATEWAY) && !isControl) {
-    _loraTask.submitLocalPacket(pkt, isEmergency);
+  if (_loraActive && _loraWtwEnabled && (_role == MESH_WTW_GATEWAY) && !isControl) {
+    if (_loraTask.submitLocalPacket(pkt, isEmergency) && fromClusterPeer) {
+      _stats.clusterBridged++;
+    }
   }
 #endif
 
@@ -1359,8 +1511,19 @@ void UniversalMesh::update() {
 
   unsigned long now = millis();
   if (_espNow.isReady()) {
-    // Coordinator / WTW Gateway: Periodic Wijk Discovery (staggered 5..10s after boot to avoid LoRa collision, then every 5 min)
+    // Coordinator / WTW Gateway: ESP-NOW Cluster Sync (30s) + Periodic Wijk Discovery (5 min)
     if (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY) {
+      if (_clusterMode) {
+        _clusterDir.pruneStale(now);
+        unsigned long clusterInitDelay = 1500UL + (unsigned long)(_myMac[5] % 6) * 200UL;
+        if (!_initialClusterSyncDone && (now - _beginMs >= clusterInitDelay)) {
+          _initialClusterSyncDone = true;
+          sendClusterBeacon();
+        } else if (_initialClusterSyncDone && (now - _lastClusterSyncMs >= UM_CLUSTER_BEACON_INTERVAL_MS)) {
+          sendClusterBeacon();
+        }
+      }
+
       unsigned long initDelay = 5000UL + (unsigned long)(_myMac[5] % 8) * 750UL;
       if (!_initialWijkDiscoveryDone && (now - _beginMs >= initDelay)) {
         _initialWijkDiscoveryDone = true;

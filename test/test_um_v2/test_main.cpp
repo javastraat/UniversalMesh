@@ -12,6 +12,7 @@
 #include "CompanionProtocol.h"
 #include "WijkDirectory.h"
 #include "ClientDirectory.h"
+#include "ClusterDirectory.h"
 
 static int gTestsRun = 0;
 static int gTestsFailed = 0;
@@ -862,6 +863,186 @@ static bool test_seen_cache_srcmac_and_malformed_packets() {
   return true;
 }
 
+// ----------------------------------------------------------------------------
+// 14. ESP-NOW Cluster Mode: 433 <-> 868 Cross-Band Bridging, HAM Safety & Config
+// ----------------------------------------------------------------------------
+static bool test_cluster_directory_and_cross_band_bridging() {
+  ASSERT_TRUE(sizeof(UMClusterBeaconPayload) <= UM_MAX_PAYLOAD_SIZE);
+
+  const uint8_t MAC_GW433[6]   = {0x24, 0x0A, 0xC4, 0x10, 0x04, 0x33};
+  const uint8_t MAC_GW868[6]   = {0x24, 0x0A, 0xC4, 0x10, 0x08, 0x68};
+  const uint8_t MAC_MQTT[6]    = {0x24, 0x0A, 0xC4, 0x10, 0x00, 0x01};
+  const uint8_t MAC_REM433[6]  = {0x24, 0x0A, 0xC4, 0x99, 0x04, 0x33};
+  const uint8_t MAC_REM868[6]  = {0x24, 0x0A, 0xC4, 0x99, 0x08, 0x68};
+
+  // 1) ClusterDirectory upsert, queries & stale pruning
+  ClusterDirectory cl433, cl868;
+  UMClusterBeaconPayload b868 = {};
+  umMacCopy(b868.peerMac, MAC_GW868);
+  b868.role = MESH_WTW_GATEWAY;
+  b868.loraBand = 2;
+  b868.flags = UM_CLUSTER_FLAG_LORA_ACTIVE;
+  strcpy(b868.clusterName, "home");
+  strcpy(b868.nodeName, "GW-868");
+
+  UMClusterBeaconPayload bMqtt = {};
+  umMacCopy(bMqtt.peerMac, MAC_MQTT);
+  bMqtt.role = MESH_COORDINATOR;
+  bMqtt.loraBand = 0;
+  bMqtt.flags = UM_CLUSTER_FLAG_MQTT_ONLINE;
+  strcpy(bMqtt.clusterName, "home");
+  strcpy(bMqtt.nodeName, "MQTT-Coord");
+
+  ASSERT_TRUE(cl433.upsert(b868, 1000, -45));
+  ASSERT_TRUE(cl433.upsert(bMqtt, 1000, -40));
+  ASSERT_EQ(cl433.count(), 2u);
+  ASSERT_TRUE(cl433.hasBand(2));
+  ASSERT_TRUE(!cl433.hasBand(1));
+  ASSERT_TRUE(cl433.hasMqttCoordinator());
+  ASSERT_TRUE(cl433.hasLoRaGateway());
+
+  UMClusterBeaconPayload b433 = {};
+  umMacCopy(b433.peerMac, MAC_GW433);
+  b433.role = MESH_WTW_GATEWAY;
+  b433.loraBand = 1;
+  b433.flags = UM_CLUSTER_FLAG_LORA_ACTIVE | UM_CLUSTER_FLAG_HAM_112;
+  strcpy(b433.clusterName, "home");
+  strcpy(b433.nodeName, "GW-433");
+  ASSERT_TRUE(cl868.upsert(b433, 1000, -45));
+  ASSERT_TRUE(cl868.upsert(bMqtt, 1000, -40));
+  ASSERT_TRUE(cl868.hasBand(1));
+
+  // 2) Route tables: GW-433 knows REM433 direct & REM868 via GW-868; GW-868 knows REM868 direct & REM433 via GW-433
+  WijkDirectory dir433, dir868;
+  UMWijkBeaconPayload wRem433 = {};
+  umMacCopy(wRem433.wijkMac, MAC_REM433);
+  strcpy(wRem433.wijkName, "Rem-433");
+  wRem433.hops = 1;
+  dir433.upsert(wRem433, 1000, MAC_REM433, -70);
+  dir433.upsertIndirectRoute(MAC_REM868, MAC_GW868, 2, "Rem-868", 1000, -45);
+
+  UMWijkBeaconPayload wRem868 = {};
+  umMacCopy(wRem868.wijkMac, MAC_REM868);
+  strcpy(wRem868.wijkName, "Rem-868");
+  wRem868.hops = 1;
+  dir868.upsert(wRem868, 1000, MAC_REM868, -65);
+  dir868.upsertIndirectRoute(MAC_REM433, MAC_GW433, 2, "Rem-433", 1000, -45);
+
+  UMCryptoChannel pub1 = UMCrypto::createPublic1Channel();
+  UMCryptoChannel priv = UMCrypto::createChannel("private-ops", "salt-p", "SecretNet");
+
+  UMNodeConfig cfg433, cfg868;
+  UMConfig::loadDefaults(cfg433);
+  cfg433.loraBand = 1;
+  strcpy(cfg433.callsign, "PD8JO");
+  cfg433.hamEmergency112Relay = true;
+  cfg433.clusterMode = true;
+  strcpy(cfg433.clusterName, "home");
+
+  UMConfig::loadDefaults(cfg868);
+  cfg868.loraBand = 2;
+  cfg868.clusterMode = true;
+  strcpy(cfg868.clusterName, "home");
+
+  WTWRouter r433, r868;
+  r433.begin(cfg433, MAC_GW433, pub1, &dir433, &cl433);
+  r868.begin(cfg868, MAC_GW868, priv, &dir868, &cl868);
+
+  // --- A) 433 MHz HAM -> ESP-NOW Cluster -> 868 MHz ISM ---
+  MeshPacketV2 pkt433to868;
+  umInitPacketV2(&pkt433to868, pub1.channelHash, 7001, MAC_REM433, MAC_REM868, 3,
+                 UM_PAYLOAD_CHAT_TEXT, UM_FLAG_WTW_ROUTABLE | UM_FLAG_UNENCRYPTED_HAM, 4, MAC_GW433, 1);
+  umMacCopy(pkt433to868.srcMac, MAC_CLIENT);
+  const char* msg1 = "Cross-band 433->868 hello";
+  memcpy(pkt433to868.payload, msg1, strlen(msg1));
+  pkt433to868.payloadLen = (uint8_t)strlen(msg1);
+  UMCrypto::computePacketMic(pub1, &pkt433to868, pkt433to868.mic);
+
+  ASSERT_TRUE(r433.routeLoRaToLocal(pkt433to868, 2000, true));
+  ASSERT_EQ(r433.stats().injectedToMesh, 1u);
+  ASSERT_EQ(r433.stats().clusterBridged, 1u);
+  ASSERT_EQ(r433.stats().relayedLoRa, 0u); // Did NOT waste 433 airtime; handed off to GW-868 over ESP-NOW!
+
+  PriorityPacketQueue::Item bridgedEspNow;
+  ASSERT_TRUE(r433.meshInjectQueue().pop(&bridgedEspNow));
+  ASSERT_TRUE(!umHasFlag(&bridgedEspNow.packet, UM_FLAG_UNENCRYPTED_HAM)); // Re-encrypted for ESP-NOW & 868!
+  ASSERT_TRUE(UMCrypto::verifyPacketMic(pub1, &bridgedEspNow.packet));
+
+  // GW-868 picks it up from ESP-NOW and routes onto 868 MHz LoRa directly to MAC_REM868!
+  ASSERT_TRUE(r868.routeLocalToLoRa(bridgedEspNow.packet, 2010, false));
+  ASSERT_EQ(r868.stats().forwardedToLoRa, 1u);
+  PriorityPacketQueue::Item out868;
+  ASSERT_TRUE(r868.loraTxQueue().pop(&out868));
+  ASSERT_TRUE(umMacEqual(out868.packet.nextHopWijkMac, MAC_REM868));
+
+  // --- B) 868 MHz Private Channel -> ESP-NOW Cluster -> MUST BE BLOCKED on 433 MHz HAM! ---
+  MeshPacketV2 priv868;
+  umInitPacketV2(&priv868, priv.channelHash, 7002, MAC_REM868, MAC_REM433, 3,
+                 UM_PAYLOAD_DATA, UM_FLAG_WTW_ROUTABLE, 4, MAC_GW868, 1);
+  umMacCopy(priv868.srcMac, MAC_CLIENT);
+  const char* secret = "TopSecret868Only";
+  UMCrypto::encryptPacketPayload(priv, &priv868, reinterpret_cast<const uint8_t*>(secret), strlen(secret));
+
+  ASSERT_TRUE(r868.routeLoRaToLocal(priv868, 3000, false));
+  ASSERT_TRUE(r868.meshInjectQueue().pop(&bridgedEspNow));
+  // GW-433 MUST reject private encrypted channel from 433 MHz HAM!
+  ASSERT_TRUE(!r433.routeLocalToLoRa(bridgedEspNow.packet, 3010, false));
+
+  // --- C) 868 MHz Public Ch 1 -> ESP-NOW Cluster -> 433 MHz HAM plaintext ---
+  MeshPacketV2 pub868;
+  umInitPacketV2(&pub868, pub1.channelHash, 7003, MAC_REM868, MAC_REM433, 3,
+                 UM_PAYLOAD_CHAT_TEXT, UM_FLAG_WTW_ROUTABLE, 4, MAC_GW868, 1);
+  umMacCopy(pub868.srcMac, MAC_CLIENT);
+  const char* msg2 = "Cross-band 868->433 public";
+  UMCrypto::encryptPacketPayload(pub1, &pub868, reinterpret_cast<const uint8_t*>(msg2), strlen(msg2));
+
+  ASSERT_TRUE(r868.routeLoRaToLocal(pub868, 4000, false));
+  ASSERT_TRUE(r868.meshInjectQueue().pop(&bridgedEspNow));
+  ASSERT_TRUE(r433.routeLocalToLoRa(bridgedEspNow.packet, 4010, false));
+  PriorityPacketQueue::Item out433;
+  ASSERT_TRUE(r433.loraTxQueue().pop(&out433));
+  ASSERT_TRUE(umHasFlag(&out433.packet, UM_FLAG_UNENCRYPTED_HAM));
+  ASSERT_EQ(memcmp(out433.packet.payload, msg2, strlen(msg2)), 0);
+
+  // --- D) Loop prevention: packet originating from cluster peer MAC_MQTT returning over LoRa is dropped! ---
+  MeshPacketV2 echoFromCluster = pub868;
+  umMacCopy(echoFromCluster.originWijkMac, MAC_MQTT);
+  echoFromCluster.messageId = 7004;
+  ASSERT_TRUE(!r868.routeLoRaToLocal(echoFromCluster, 5000, false));
+
+  // --- E) Cluster Mode OFF disables transit bridging into local ESP-NOW ---
+  cfg433.clusterMode = false;
+  r433.begin(cfg433, MAC_GW433, pub1, &dir433, &cl433);
+  pkt433to868.messageId = 7005;
+  UMCrypto::computePacketMic(pub1, &pkt433to868, pkt433to868.mic);
+  r433.routeLoRaToLocal(pkt433to868, 6000, true);
+  ASSERT_EQ(r433.stats().injectedToMesh, 0u);
+  ASSERT_EQ(r433.stats().clusterBridged, 0u);
+
+  // --- F) Stale peer pruning & UMConfig persistence of clusterMode / clusterName / loraWtwEnabled ---
+  cl433.pruneStale(200000, UM_CLUSTER_PEER_STALE_MS);
+  ASSERT_EQ(cl433.count(), 0u);
+
+  UMConfig::clearMockStorage();
+  UMConfig cfgStore;
+  UMNodeConfig c;
+  UMConfig::loadDefaults(c);
+  ASSERT_TRUE(c.clusterMode);
+  ASSERT_EQ(strcmp(c.clusterName, "default"), 0);
+  ASSERT_TRUE(c.loraWtwEnabled);
+  c.clusterMode = false;
+  strcpy(c.clusterName, "wijk-hub");
+  c.loraWtwEnabled = false;
+  ASSERT_TRUE(cfgStore.save(c));
+  UMConfig reloaded;
+  ASSERT_TRUE(reloaded.load());
+  ASSERT_TRUE(!reloaded.data().clusterMode);
+  ASSERT_EQ(strcmp(reloaded.data().clusterName, "wijk-hub"), 0);
+  ASSERT_TRUE(!reloaded.data().loraWtwEnabled);
+  ASSERT_TRUE(reloaded.reset());
+  return true;
+}
+
 int main() {
   printf("=== UniversalMesh v%s Native Unit Tests ===\n", UM_VERSION);
 
@@ -878,6 +1059,7 @@ int main() {
   RUN_TEST(test_hmac_sha256_and_mic_tamper);
   RUN_TEST(test_network_key_isolation_and_config_security);
   RUN_TEST(test_seen_cache_srcmac_and_malformed_packets);
+  RUN_TEST(test_cluster_directory_and_cross_band_bridging);
 
   printf("\nResult: %d/%d tests passed.\n", gTestsRun - gTestsFailed, gTestsRun);
   return (gTestsFailed == 0) ? 0 : 1;

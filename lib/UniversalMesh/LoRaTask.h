@@ -11,14 +11,12 @@
   #include "LoRaTransport.h"
   #include "WTWRouter.h"
 
-// Stack of the LoRa task in bytes. Boards whose radio pins sit on an I2C expander (SenseCAP D1L) need more:
-// every RadioLib pin access runs an I2C transaction inside the task.
+// Stack of the LoRa task in bytes. 4096 was too small: the task holds a received packet, a copy of the
+// config and the 255-byte TX frame, and the [LORA-RX] debug printf on top of that overflowed it (Heltec V4
+// gateway: "Stack canary watchpoint triggered (UM_LoRaEx)" on every received packet). The SenseCAP D1L
+// needed it anyway (every RadioLib pin access is an I2C transaction inside the task).
 #ifndef UM_LORA_TASK_STACK
-  #if defined(UM_BOARD_SENSECAP_D1L)
-    #define UM_LORA_TASK_STACK 8192
-  #else
-    #define UM_LORA_TASK_STACK 4096
-  #endif
+  #define UM_LORA_TASK_STACK 8192
 #endif
 
 /**

@@ -3,6 +3,9 @@
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
 
 #include "WTWRouter.h"
+#if defined(UM_BOARD_SENSECAP_D1L)
+  #include "SenseCapD1L.h"
+#endif
 
 volatile bool LoRaTransport::_rxFlag = false;
 
@@ -54,7 +57,11 @@ const char* LoRaTransport::name() const {
 
 bool LoRaTransport::begin() {
   _spi = &SPI;
-#if defined(UM_LORA_CHIP_LR1121)
+#if defined(UM_BOARD_SENSECAP_D1L)
+  // CS is an expander bit, driven by RadioLib through the board's HAL
+  _spi->begin(UM_LORA_PIN_SCK, UM_LORA_PIN_MISO, UM_LORA_PIN_MOSI, -1);
+  umd1l::begin();
+#elif defined(UM_LORA_CHIP_LR1121)
   // No CS pin here: RadioLib drives CS itself; hardware CS makes the LR1121 answer -707
   _spi->begin(UM_LORA_PIN_SCK, UM_LORA_PIN_MISO, UM_LORA_PIN_MOSI, -1);
 #else
@@ -62,7 +69,11 @@ bool LoRaTransport::begin() {
 #endif
 
 #if defined(UM_LORA_CHIP_SX1262)
+#if defined(UM_BOARD_SENSECAP_D1L)
+  _module = new Module(umd1l::radioHal(*_spi), UM_LORA_PIN_NSS, UM_LORA_PIN_DIO1, UM_LORA_PIN_RST, UM_LORA_PIN_BUSY);
+#else
   _module = new Module(UM_LORA_PIN_NSS, UM_LORA_PIN_DIO1, UM_LORA_PIN_RST, UM_LORA_PIN_BUSY, *_spi);
+#endif
   _radio  = new SX1262(_module);
 #if defined(UM_LORA_PIN_PA_TX_EN)
   int paTxPin = UM_LORA_PIN_PA_TX_EN;
@@ -86,7 +97,15 @@ bool LoRaTransport::begin() {
   delay(1);
 #endif
   int state = _radio->begin(UM_LORA_FREQ_MHZ, UM_LORA_BW_KHZ, UM_LORA_SF, UM_LORA_CR,
-                            UM_LORA_SYNC_WORD, UM_LORA_TX_POWER_DBM, 8, 1.6f, false);
+                            UM_LORA_SYNC_WORD, UM_LORA_TX_POWER_DBM, 8, UM_SX1262_TCXO_VOLTAGE, false);
+#if defined(UM_BOARD_SENSECAP_D1L)
+  if (state == RADIOLIB_ERR_SPI_CMD_INVALID || state == RADIOLIB_ERR_SPI_CMD_FAILED) {
+    // The D1L's TCXO voltage is not confirmed: if the chip refuses it, start without the TCXO setting
+    UM_DEBUG_PRINTF("[LORA] SX1262 refused TCXO %.1f V (err=%d), retrying without\n", UM_SX1262_TCXO_VOLTAGE, state);
+    state = _radio->begin(UM_LORA_FREQ_MHZ, UM_LORA_BW_KHZ, UM_LORA_SF, UM_LORA_CR,
+                          UM_LORA_SYNC_WORD, UM_LORA_TX_POWER_DBM, 8, 0.0f, false);
+  }
+#endif
   if (state == RADIOLIB_ERR_NONE) {
 #if defined(UM_LORA_PIN_PA_TX_EN)
     // Front end TX path: RadioLib sets this pin HIGH while transmitting, LOW while receiving
@@ -173,6 +192,18 @@ void LoRaTransport::onReceive(ReceiveCallback cb, void* ctx) {
 }
 
 void LoRaTransport::update() {
+#if defined(UM_BOARD_SENSECAP_D1L)
+  // DIO1 sits on the I2C expander: read it when the expander's INT fired, and every 50 ms in case an edge
+  // was taken by another input (BUSY) at the same moment
+  if (_initialized && _radio && !_rxFlag) {
+    static uint32_t lastPollMs = 0;
+    uint32_t now = millis();
+    if (umd1l::takeInterrupt() || now - lastPollMs >= 50) {
+      lastPollMs = now;
+      if (umd1l::dio1High()) _rxFlag = true;
+    }
+  }
+#endif
   if (!_initialized || !_radio || !_rxFlag) return;
   _rxFlag = false;
 

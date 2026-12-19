@@ -10,7 +10,23 @@
   #include <RadioLib.h>
 
   // --- DEFAULT BOARD PINOUTS (override via build_flags if using custom wiring) ---
-  #if defined(ARDUINO_heltec_wifi_lora_32_V3) || defined(ARDUINO_HELTEC_WIFI_LORA_32_V3)
+  #if defined(UM_BOARD_SENSECAP_D1L)
+    // SenseCAP Indicator D1L: SX1262 with CS/RESET/BUSY/DIO1 on an I2C expander (SenseCapD1L.h)
+    #include "SenseCapD1L.h"
+    #ifndef UM_LORA_CHIP_SX1262
+      #define UM_LORA_CHIP_SX1262
+    #endif
+    #define UM_LORA_PIN_NSS  umd1l::LORA_NSS
+    #define UM_LORA_PIN_DIO1 umd1l::LORA_DIO1
+    #define UM_LORA_PIN_RST  umd1l::LORA_RESET
+    #define UM_LORA_PIN_BUSY umd1l::LORA_BUSY
+    #define UM_LORA_PIN_SCK  umd1l::LORA_SCK
+    #define UM_LORA_PIN_MISO umd1l::LORA_MISO
+    #define UM_LORA_PIN_MOSI umd1l::LORA_MOSI
+    #ifndef UM_SX1262_TCXO_VOLTAGE
+      #define UM_SX1262_TCXO_VOLTAGE umd1l::TCXO_VOLTAGE
+    #endif
+  #elif defined(ARDUINO_heltec_wifi_lora_32_V3) || defined(ARDUINO_HELTEC_WIFI_LORA_32_V3)
     #ifndef UM_LORA_CHIP_SX1262
       #define UM_LORA_CHIP_SX1262
     #endif
@@ -114,6 +130,11 @@
     #else
       #define UM_LORA_SYNC_WORD 0x68
     #endif
+  #endif
+
+  // SX1262 only: TCXO voltage, passed to begin(). 1.6 V for the Heltec V3/V4.
+  #ifndef UM_SX1262_TCXO_VOLTAGE
+    #define UM_SX1262_TCXO_VOLTAGE 1.6f
   #endif
 
   // LR1121 only: TCXO voltage, passed to begin() (the calibration in begin() fails with -707 when it

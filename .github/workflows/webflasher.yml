@@ -48,6 +48,7 @@ jobs:
           ENVS=(
             heltec_v4_wtw_868
             eth_elite_wtw_868_lr1121
+            sensecap_d1l_wtw_868
             heltec_v3_wtw_433_ham
             heltec_wtw_868
             ttgo_wtw_433_ham
@@ -90,6 +91,7 @@ jobs:
           targets = [
               ("heltec_v4_wtw_868",        "UniversalMesh Heltec V4 (868 MHz ISM)", "ESP32-S3"),
               ("eth_elite_wtw_868_lr1121", "UniversalMesh T-ETH Elite LR1121 (868 MHz ISM)", "ESP32-S3"),
+              ("sensecap_d1l_wtw_868",     "UniversalMesh SenseCAP Indicator D1L (868 MHz ISM)", "ESP32-S3"),
               ("heltec_v3_wtw_433_ham",    "UniversalMesh Heltec V3 (433 MHz HAM)", "ESP32-S3"),
               ("heltec_wtw_868",           "UniversalMesh Heltec V3 (868 MHz ISM)", "ESP32-S3"),
               ("ttgo_wtw_433_ham",         "UniversalMesh TTGO LoRa32 (433 MHz HAM)", "ESP32"),

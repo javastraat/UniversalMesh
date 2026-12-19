@@ -11,7 +11,7 @@
 
 ![UniversalMesh v2.0.0-beta.1 LoRaEx Hero](docs/images/universalmesh_v2_hero.jpg)
 
-# UniversalMesh `v2.0.0-beta.4` — LoRaEx Edition
+# UniversalMesh `v2.0.0-beta.5` — LoRaEx Edition
 
 A lightweight, deterministic Layer-3 mesh networking protocol built on **ESP-NOW** and **LoRa (`LoRaEx`)** for ESP32 and ESP8266. UniversalMesh bridges local ultra-low-latency 2.4 GHz ESP-NOW neighborhood ("Wijk") meshes with MQTT brokers and long-range **strictly-LoRa Wijk-to-Wijk (`wtwgateway`) backbones**, featuring **MAC-based telephone-style prefix addressing**, **2-hop distance-vector next-hop routing**, **explicit client Wijk registration (last 25 active clients)**, **`lowsecc` 5-channel cryptographic isolation**, a high-priority **`112` Emergency Channel**, **5-minute Wijk Discovery with GPS coordinates**, and **433 MHz Amateur Radio (`HAM_MODE`)** compliance.
 
@@ -38,8 +38,12 @@ Just like dialing a telephone number:
 
 ---
 
-## 🚀 Key Features in `v2.0.0-beta.4`
+## 🚀 Key Features in `v2.0.0-beta.5`
 
+* **SenseCAP Indicator D1L Touch Gateway & SenseCAP Solar P1 nRF52 Repeater (PR #8 & PR #9):**
+  * **SenseCAP Indicator D1L (`sensecap_d1l_wtw_868`):** Standalone 4" 480×480 RGB touch gateway (Status grid, Wijks & ring-gauge telemetry, Chat with on-screen keyboard, 112 hold-to-send, Settings, `/screen.bmp` screenshot).
+  * **SenseCAP Solar P1 (`sensecap_p1_repeater_868`):** Low-power nRF52840 + Wio-SX1262 solar LoRa-only WTW repeater (`MESH_WTW_REPEATER = 3`) with Wijk Status Pages (`0x27`/`0x28`) and HMAC-signed remote Reboot / BLE-DFU (`0x29`).
+  * **SX1262 Full TX Power (`140 mA` OCP) + RX Boosted Gain** (SX1262 & LR1121) and **`bootCount`-aware `SeenMessageCache`** across all boards.
 * **ESP-NOW Cluster Mode (433 MHz ↔ 868 MHz ↔ MQTT) & Local Coordinator Fallback (`ClusterDirectory`, `UMWebConfig`):**
   * **MQTT-First Architecture:** Goal #1 is reliable delivery of sensor and mesh data to Network MQTT. Dedicated ESP-NOW-only Coordinators (`esp_coordinator` / `esp_coordinator_c6`) bridge local 2.4 GHz ESP-NOW traffic to MQTT, and automatically join any co-located 433 MHz / 868 MHz LoRa gateways over ESP-NOW.
   * **Cross-Band & Multi-Gateway Clustering:** Co-located gateways with **Cluster Mode ON** (default) and matching **Cluster Name** (default `"default"`) discover each other every 30s (`0x27`), exchange remote Wijk routes, and bridge 433 MHz ↔ 868 MHz ↔ MQTT over ESP-NOW (while strictly blocking private encrypted channels from 433 MHz HAM).
@@ -151,6 +155,9 @@ pio run -e sensecap_d1l_wtw_868 -t upload
 # ESP32-C6 / ESP32 Web Chat Client (registers with local Wijk, prefix-dials remote Wijks)
 pio run -e esp_client_c6 -t upload
 pio run -e esp_client -t upload
+
+# SenseCAP Solar P1 (nRF52840 + Wio-SX1262, 868 MHz solar WTW repeater, outputs UF2)
+pio run -e sensecap_p1_repeater_868
 
 # Generic ESP32 / ESP32-C6 v2 Coordinator (ESP-NOW <-> MQTT + Cluster Mode) & Deep-Sleep Sensor
 pio run -e esp_coordinator -t upload

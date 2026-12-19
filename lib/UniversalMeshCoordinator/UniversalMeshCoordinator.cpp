@@ -80,7 +80,23 @@ bool UniversalMeshCoordinator::beginGateway(const UMNodeConfig& cfg,
     configTime(0, 0, "pool.ntp.org");
   }
 
-  MeshRole initialRole = _cfg.loraWtwEnabled ? MESH_WTW_GATEWAY : MESH_COORDINATOR;
+  bool hasChannelBroker = false;
+  for (int i = 0; i < UM_MAX_CHANNELS; i++) {
+    if (_cfg.channels[i].enabled && strchr(_cfg.channels[i].mqttEndpoint, ':') != nullptr) {
+      hasChannelBroker = true;
+      break;
+    }
+  }
+  bool hasAnyMqtt = _mqttEnabled || hasChannelBroker;
+
+  // Sensors -> Wijk -> Coordinator -> Channel -> MQTT is Priority 1:
+  // A LoRa board with no MQTT configured automatically runs as a WTW Repeater (MESH_WTW_REPEATER = 3)
+  // so it relays LoRa & ESP-NOW Cluster traffic without trapping local sensor registrations.
+  MeshRole initialRole = MESH_COORDINATOR;
+  if (_cfg.loraWtwEnabled) {
+    initialRole = hasAnyMqtt ? MESH_WTW_GATEWAY : MESH_WTW_REPEATER;
+  }
+
   if (!_mesh.begin(cfg.wifiChannel, initialRole)) {
     UM_DEBUG_PRINTLN("[GATEWAY] FATAL: ESP-NOW Init Failed!");
     return false;
@@ -94,8 +110,10 @@ bool UniversalMeshCoordinator::beginGateway(const UMNodeConfig& cfg,
     UM_DEBUG_PRINTLN("[GATEWAY] LoRa WTW disabled in config -> running as local ESP-NOW/MQTT Coordinator.");
   } else if (!_mesh.enableLoRaEx(_cfg)) {
     UM_DEBUG_PRINTLN("[GATEWAY] WARNING: LoRaEx failed to initialize; running as local ESP-NOW/MQTT Coordinator.");
+  } else if (!hasAnyMqtt) {
+    UM_DEBUG_PRINTLN("[GATEWAY] No MQTT broker configured -> running as WTW Repeater (relays LoRa & ESP-NOW Cluster; sensors bind to MQTT Coordinators).");
   } else {
-    UM_DEBUG_PRINTLN("[GATEWAY] WTW Gateway Online (ESP-NOW + LoRaEx).");
+    UM_DEBUG_PRINTLN("[GATEWAY] WTW Gateway Online (ESP-NOW + LoRaEx + MQTT).");
   }
   return true;
 }

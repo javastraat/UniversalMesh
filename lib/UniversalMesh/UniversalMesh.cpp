@@ -90,7 +90,7 @@ bool UniversalMesh::begin(uint8_t channel, MeshRole role) {
   _initialClusterSyncDone = false;
   _initialLocalScanDone = false;
 
-  if (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY) {
+  if (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY || _role == MESH_WTW_REPEATER) {
     umMacCopy(_homeWijkMac, _myMac);
     strncpy(_homeWijkName, _nodeName, sizeof(_homeWijkName) - 1);
     _homeWijkName[sizeof(_homeWijkName) - 1] = '\0';
@@ -133,7 +133,7 @@ void UniversalMesh::setNodeName(const char* name) {
   if (!name || !name[0]) return;
   strncpy(_nodeName, name, sizeof(_nodeName) - 1);
   _nodeName[sizeof(_nodeName) - 1] = '\0';
-  if (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY) {
+  if (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY || _role == MESH_WTW_REPEATER) {
     strncpy(_homeWijkName, _nodeName, sizeof(_homeWijkName) - 1);
     _homeWijkName[sizeof(_homeWijkName) - 1] = '\0';
   }
@@ -1032,11 +1032,13 @@ void UniversalMesh::handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uin
                   (unsigned)beacon.clientCount, (unsigned)beacon.hops);
 
   if (pkt->payloadType == UM_PAYLOAD_WIJK_DISCOVERY_REQ &&
-      (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY)) {
+      (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY || _role == MESH_WTW_REPEATER)) {
     sendWijkBeacon(UM_PAYLOAD_WIJK_DISCOVERY_RESP);
 
-    // Share newly updated remote Wijk routes with local clients on ESP-NOW
-    shareKnownWijksWithLocalClient(_broadcastMac);
+    // Share newly updated remote Wijk routes with local clients on ESP-NOW (Coordinators/Gateways)
+    if (_role != MESH_WTW_REPEATER) {
+      shareKnownWijksWithLocalClient(_broadcastMac);
+    }
   }
 }
 
@@ -1084,7 +1086,8 @@ size_t UniversalMesh::buildOwnPage(char* out, size_t max) const {
   size_t wijks = 0, repeaters = 0;
   _wijkDir.countByRole(&wijks, &repeaters);
   int n = snprintf(out, max, "%s\n%s, up %lud %02lu:%02lu\nclients %u, Wijks %u, repeaters %u\nmesh rx %lu tx %lu\n",
-                   _nodeName, _role == MESH_WTW_GATEWAY ? "WTW gateway" : "Coordinator",
+                   _nodeName,
+                   _role == MESH_WTW_REPEATER ? "WTW repeater" : (_role == MESH_WTW_GATEWAY ? "WTW gateway" : "Coordinator"),
                    (unsigned long)(up / 86400UL), (unsigned long)(up / 3600UL % 24UL), (unsigned long)(up / 60UL % 60UL),
                    (unsigned)_clientDir.count(), (unsigned)wijks, (unsigned)repeaters,
                    (unsigned long)_stats.rxPackets, (unsigned long)_stats.txPackets);
@@ -1406,7 +1409,7 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
   memcpy(&pkt, data, len > sizeof(MeshPacketV2) ? sizeof(MeshPacketV2) : len);
 
   bool fromClusterPeer = _clusterMode &&
-                         (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY) &&
+                         (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY || _role == MESH_WTW_REPEATER) &&
                          ((mac && _clusterDir.find(mac) != nullptr) ||
                           (!umMacIsZero(pkt.originWijkMac) && _clusterDir.find(pkt.originWijkMac) != nullptr));
 
@@ -1421,7 +1424,7 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
                          !umMacIsZero(_homeWijkMac) &&
                          !umMacEqual(pkt.originWijkMac, _homeWijkMac);
   if (fromForeignWijk && !isLocalWijkControl && !fromClusterPeer) {
-    if (_role == MESH_WTW_GATEWAY || umGetHopCount(pkt.hops) == 0) {
+    if (_role == MESH_WTW_GATEWAY || _role == MESH_WTW_REPEATER || umGetHopCount(pkt.hops) == 0) {
       return;
     }
   }
@@ -1486,9 +1489,9 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
                      umMacIsZero(_homeWijkMac) ||
                      umMacEqual(pkt.targetWijkMac, _homeWijkMac);
 
-  // Coordinators/Gateways observe local outgoing WTW traffic too; Clients only receive calls for their Wijk + MAC
+  // Coordinators/Gateways/Repeaters observe local outgoing WTW traffic too; Clients only receive calls for their Wijk + MAC
   bool deliverLocal = isEmergency || isControl ||
-                      ((_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY) ? true : (wijkMatch && clientMatch));
+                      ((_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY || _role == MESH_WTW_REPEATER) ? true : (wijkMatch && clientMatch));
 
   if (deliverLocal && (chSlot >= 0 || umHasFlag(&pkt, UM_FLAG_UNENCRYPTED_HAM))) {
     uint8_t plain[UM_MAX_PAYLOAD_SIZE + 1];
@@ -1542,7 +1545,7 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
                              (pkt.payloadType == UM_PAYLOAD_WIJK_PAGE_REQ ||
                               pkt.payloadType == UM_PAYLOAD_WIJK_PAGE_RESP ||
                               pkt.payloadType == UM_PAYLOAD_WIJK_ADMIN);
-  if (_loraActive && _loraWtwEnabled && (_role == MESH_WTW_GATEWAY) && (!isControl || isClusterWtwControl)) {
+  if (_loraActive && _loraWtwEnabled && (_role == MESH_WTW_GATEWAY || _role == MESH_WTW_REPEATER) && (!isControl || isClusterWtwControl)) {
     if (_loraTask.submitLocalPacket(pkt, isEmergency) && fromClusterPeer) {
       _stats.clusterBridged++;
     }
@@ -1664,8 +1667,8 @@ void UniversalMesh::update() {
 
   unsigned long now = millis();
   if (_espNow.isReady()) {
-    // Coordinator / WTW Gateway: ESP-NOW Cluster Sync (30s) + Periodic Wijk Discovery (5 min)
-    if (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY) {
+    // Coordinator / WTW Gateway / WTW Repeater: ESP-NOW Cluster Sync (30s) + Periodic Wijk Discovery (5 min)
+    if (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY || _role == MESH_WTW_REPEATER) {
       if (_clusterMode) {
         _clusterDir.pruneStale(now);
         unsigned long clusterInitDelay = 1500UL + (unsigned long)(_myMac[5] % 6) * 200UL;

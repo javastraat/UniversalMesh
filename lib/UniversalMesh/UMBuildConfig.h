@@ -13,7 +13,7 @@
 #endif
 
 // --- VERSION ---
-#define UM_VERSION "2.0.0-beta.4"
+#define UM_VERSION "2.0.0-beta.5"
 #define UM_VERSION_MAJOR 2
 #define UM_VERSION_MINOR 0
 #define UM_VERSION_PATCH 0

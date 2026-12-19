@@ -15,6 +15,8 @@ UMWebConfig::UMWebConfig()
     _staMode(false),
     _startedMs(0),
     _timeoutMs(0),
+    _runtimeRole(0),
+    _runtimeRoleSet(false),
     _statusProvider(nullptr),
     _chatSendHandler(nullptr),
     _discoverHandler(nullptr),
@@ -366,7 +368,9 @@ String UMWebConfig::jsonEscape(const char* in) {
 
 String UMWebConfig::buildHtmlHead(const char* title, bool configTabActive) {
   const UMNodeConfig& cfg = _config->data();
-  const char* roleLabel = (cfg.role == 2) ? "WTW Gateway" : ((cfg.role == 1) ? "Coordinator" : "Client/Node");
+  uint8_t effRole = _runtimeRoleSet ? _runtimeRole : cfg.role;
+  const char* roleLabel = (effRole == 3) ? "WTW Repeater (No MQTT)"
+                        : ((effRole == 2) ? "WTW Gateway" : ((effRole == 1) ? "Coordinator" : "Client/Node"));
   const char* bandLabel = (cfg.loraBand == 1) ? "433 MHz HAM" : ((cfg.loraBand == 2) ? "868 MHz ISM" : "ESP-NOW");
   char macStr[18];
   umMacToString(_localMac, macStr);
@@ -515,7 +519,7 @@ String UMWebConfig::buildStatusHtml() {
             "try{const r=await fetch('/status');const d=await r.json();"
             "const idLine=(d.role===0)"
             "?('<b>Client MAC:</b> <span class=\"mono\">'+esc(d.myMac)+'</span> | <b>Home Wijk:</b> '+(d.registered?('<span class=\"mono\">'+esc(d.homeWijkMac)+'</span> ('+esc(d.homeWijkName||'')+')'):'<span style=\"color:#f0883e\">Registering...</span>'))"
-            ":('<b>Wijk ID (MAC):</b> <span class=\"mono\">'+esc(d.myMac)+'</span> | <b>Clients:</b> '+d.activeClientCount+'/25');"
+            ":((d.role===3)?('<b>Repeater MAC:</b> <span class=\"mono\">'+esc(d.myMac)+'</span> | <span style=\"color:#f0883e\">Repeater-only (No MQTT configured)</span>'):('<b>Wijk ID (MAC):</b> <span class=\"mono\">'+esc(d.myMac)+'</span> | <b>Clients:</b> '+d.activeClientCount+'/25'));"
             "document.getElementById('statbox').innerHTML=idLine+'<br>'"
             "+'<b>WiFi:</b> '+(d.wifiConnected?esc(d.ip):'OFF')+' (Ch '+d.wifiChannel+') | <b>MQTT:</b> '+(d.mqttConnected?'OK':'OFF')+' | <b>Cluster:</b> '+(d.clusterMode?('ON ('+esc(d.clusterName)+', '+((d.clusterPeers||[]).length)+' peers)'):'OFF')+'<br>'"
             "+'<b>Mesh:</b> TX '+d.tx+' | RX '+d.rx+' | Fwd Mesh '+d.fwdMesh+' | Fwd MQTT '+d.fwdMqtt+' | Cluster '+d.clusterBridged+' | 112: '+d.emergency112+'<br>'"
@@ -821,7 +825,8 @@ void UMWebConfig::handleStatusJson() {
 #else
   json += "\"otaEnabled\":false,";
 #endif
-  json += "\"role\":" + String((unsigned)cfg.role) + ",";
+  uint8_t effRole = _runtimeRoleSet ? _runtimeRole : cfg.role;
+  json += "\"role\":" + String((unsigned)effRole) + ",";
   json += "\"nodeName\":\"" + jsonEscape(cfg.nodeName) + "\",";
   json += "\"myMac\":\"" + jsonEscape(myMac) + "\",";
   json += "\"homeWijkMac\":\"" + jsonEscape(st.homeWijkMacStr ? st.homeWijkMacStr : "") + "\",";

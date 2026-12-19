@@ -110,6 +110,7 @@ class UMWebConfig {
     // Set: GET /screen.bmp (web password) returns what the device's screen shows, and the status page links it
     void setScreenshotHandler(UMWebScreenshotHandler handler) { _screenshotHandler = handler; }
     void setLocalMac(const uint8_t mac[6]) { umMacCopy(_localMac, mac); }
+    void setRuntimeRole(uint8_t role) { _runtimeRole = role; _runtimeRoleSet = true; }
 
     void addChatMessage(const char* channelId, const char* sender,
                         const uint8_t originWijkMac[6], const uint8_t targetWijkMac[6],
@@ -141,6 +142,8 @@ class UMWebConfig {
     uint32_t               _timeoutMs;
     char                   _apSsid[32];
     uint8_t                _localMac[6];
+    uint8_t                _runtimeRole;
+    bool                   _runtimeRoleSet;
     UMWebStatusProvider      _statusProvider;
     UMWebChatSendHandler     _chatSendHandler;
     UMWebDiscoverHandler     _discoverHandler;

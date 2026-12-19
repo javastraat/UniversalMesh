@@ -1,5 +1,31 @@
 # UniversalMesh Release Notes
 
+## v2.0.0-beta.5 — SenseCAP Indicator D1L Touch Gateway, SenseCAP Solar P1 nRF52 Repeater, Wijk Status/Admin & SX1262 Full Power Fix
+
+> Includes **PR #8** and **PR #9** contributed by PD2EMC (`javastraat`), cleanly integrated with `beta.4` ESP-NOW Cluster Mode. To stay 100% wire-compatible with deployed Solar P1 repeaters, Wijk Status & Admin keep opcodes `0x27`/`0x28`/`0x29` and local-only `UM_PAYLOAD_CLUSTER_SYNC` moved to **`0x2A`**.
+
+### Highlights
+* **SenseCAP Indicator D1L 868 MHz WTW Gateway (PR #8 — `sensecap_d1l_wtw_868`):**
+  * ESP32-S3 + SX1262 over TCA9535 I2C expander RadioLib HAL with recursive I2C mutex + ST7701 4" 480×480 RGB touch panel.
+  * Full touch UI: 3×4 status tile grid, Known Wijks & detail screen with ring gauges for battery/duty cycle, multi-channel Chat with To picker & on-screen keyboard, 112 hold-to-send confirmation, Settings, boot progress bar, and GitHub Pages Web Flasher target.
+* **SenseCAP Solar P1 nRF52840 WTW Repeater (PR #9 — `sensecap_p1_repeater_868`):**
+  * First non-ESP32 board (`nRF52840 + Wio-SX1262`, `MESH_WTW_REPEATER = 3`): low-power solar LoRa-only Wijk repeater reusing `WTWRouter` (header-only, no channel keys needed), serial CLI, battery calibration, LED auto-off, and UF2 post-build script.
+* **Wijk Status Pages (`0x27`/`0x28`) & Signed Remote Admin (`0x29`, `UMAdmin.h`):**
+  * Query any remote Wijk or Repeater for live plain-text telemetry (uptime, battery, duty cycle, duty drops, boot count, free heap, firmware version, heard Wijks) from Web-UI or D1L touch screen.
+  * Remote **Reboot** and **Bluetooth DFU** for roof-mounted repeaters, signed with 16-byte HMAC-SHA256 + flash-persisted monotonic NTP replay counter and protected by HTTP Basic Auth + CSRF.
+* **Two Critical Core Fixes (All Boards):**
+  * **SX1262 Full TX Power (`setCurrentLimit(140)`) & RX Boosted Gain (SX1262 + LR1121):** Fixes RadioLib's default 60 mA SX1262 OCP limit that starved 22 dBm transmissions, recovering ~15–20 dB of real-world link budget.
+  * **`SeenMessageCache` `bootCount` Keying:** Includes `pkt.bootCount` in deduplication tuples so rebooted nodes (restarting `messageId` at `1`) are never dropped as duplicates.
+* **Sensors-First Automatic Repeater Mode (`UniversalMeshCoordinator`, `UniversalMesh`):**
+  * **Priority 1 = `Sensor -> Wijk -> Coordinator -> Channel -> MQTT`:** Any LoRa board with **no MQTT broker configured** (no global `mqttBroker` and no per-channel `host:port/topic` broker) automatically starts in **`MESH_WTW_REPEATER` (`role = 3`)** mode.
+  * In Repeater mode it relays LoRa WTW multi-hop traffic, bridges via ESP-NOW Cluster Mode (`0x2A`) to any co-located MQTT Coordinator, relays local ESP-NOW packets (`ttl > 0`), and answers Wijk Status Pages — while refusing local sensor registrations (`LOCAL_WIJK_SCAN` / `CLIENT_REG_REQ` / legacy `PING`) so sensors always bind to a real MQTT-capable Coordinator. Configuring an MQTT broker and rebooting automatically promotes it back to a full `WTW Gateway`.
+* **Web-UI Enhancements:**
+  * Role, RSSI Signal, and Haversine Distance + compass bearing in Known Wijk Routes, repeater mast icon & chat-target filtering, and `GET /screen.bmp` screenshot endpoint (behind Basic Auth).
+  * Co-located ESP-NOW Cluster peers can also relay `WIJK_PAGE` / `WIJK_ADMIN` frames through a LoRa gateway peer.
+* **Tests:** Native C++ unit test suite expanded to **15/15 passing** (adds `bootCount` deduplication and `UMAdmin` HMAC sign/verify/tamper tests alongside Cluster Mode and security tests).
+
+---
+
 ## v2.0.0-beta.4 — ESP-NOW Cluster Mode (433 ↔ 868 ↔ MQTT Bridging), LR1121 / Heltec V4 & Unified 868 MHz
 
 > **100% wire-compatible with `v2.0.0-beta.3`!** `MeshPacketV2` stays on the frozen 52B header + 188B payload layout; Cluster Sync uses new payload type `0x27` (`UM_PAYLOAD_CLUSTER_SYNC`) over local ESP-NOW only.

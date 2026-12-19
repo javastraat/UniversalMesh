@@ -137,7 +137,8 @@ static void onGatewayV2Rx(const MeshPacketV2* pkt, const uint8_t* payload, size_
 static void fillDisplayState(UMDisplayState& st, bool apMode, String& ip, char wijkShort[9]) {
   umMacToShortString(gateway.mesh().localMac(), wijkShort);
 
-  st.role = (umConfig.data().loraBand == 1) ? "WTW-433" : "WTW-868";
+  bool isRpt = (gateway.mesh().role() == MESH_WTW_REPEATER);
+  st.role = (umConfig.data().loraBand == 1) ? (isRpt ? "RPT-433" : "WTW-433") : (isRpt ? "RPT-868" : "WTW-868");
   st.channelName = umConfig.data().channel;
   st.wijkIdStr = wijkShort;
   st.clientCount = (uint8_t)gateway.mesh().clientDirectory().count();
@@ -297,6 +298,7 @@ void setup() {
 
 #if defined(UM_FEATURE_WEBCONFIG)
   webConfig.setLocalMac(gateway.mesh().localMac());
+  webConfig.setRuntimeRole((uint8_t)gateway.mesh().role());
   if (WiFi.status() == WL_CONNECTED) {
     webConfig.beginStation(umConfig);
   }

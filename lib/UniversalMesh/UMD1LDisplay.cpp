@@ -15,6 +15,7 @@
 #include <Preferences.h>
 #include "UMConfig.h"
 #include "UMD1LUi.h"
+#include <esp_idf_version.h>
 #include <esp_lcd_panel_rgb.h>
 #include <esp_lcd_panel_ops.h>
 
@@ -114,17 +115,22 @@ bool rgbBegin() {
   c.timings.flags.pclk_active_neg = 0;
   c.timings.flags.pclk_idle_high = 0;
   c.data_width = 16;
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+  c.in_color_format = LCD_COLOR_FMT_RGB565;
+  c.out_color_format = LCD_COLOR_FMT_RGB565;
+#else
   c.bits_per_pixel = 16;
+#endif
   c.num_fbs = 1;
   c.bounce_buffer_size_px = 480 * 10;   // two of these in internal RAM; 480*480 is a multiple
   c.dma_burst_size = 64;
-  c.hsync_gpio_num = 16;
-  c.vsync_gpio_num = 17;
-  c.de_gpio_num = 18;
-  c.pclk_gpio_num = 21;
-  c.disp_gpio_num = -1;
+  c.hsync_gpio_num = (gpio_num_t)16;
+  c.vsync_gpio_num = (gpio_num_t)17;
+  c.de_gpio_num = (gpio_num_t)18;
+  c.pclk_gpio_num = (gpio_num_t)21;
+  c.disp_gpio_num = (gpio_num_t)-1;
   static const int data[16] = { 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0 };
-  for (int i = 0; i < 16; i++) c.data_gpio_nums[i] = data[i];
+  for (int i = 0; i < 16; i++) c.data_gpio_nums[i] = (gpio_num_t)data[i];
   c.flags.fb_in_psram = 1;
   if (esp_lcd_new_rgb_panel(&c, &gLcd) != ESP_OK) return false;
   if (esp_lcd_panel_reset(gLcd) != ESP_OK) return false;

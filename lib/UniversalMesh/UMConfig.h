@@ -42,6 +42,7 @@ struct UMNodeConfig {
   char          webUser[24];          // HTTP Basic Auth username (default "admin")
   char          webPass[24];          // HTTP Basic Auth password (default "admin")
   char          networkKey[33];       // Per-network secret for Custom Channels 2..4 (NVS)
+  char          adminKey[33];         // Passphrase for signed admin commands to WTW repeaters (NVS, empty = off)
   bool          lockStatusPage;       // Require Basic Auth on /, /status, /chat, /discover
   char          wifiSsid[33];         // Optional NVS Wi-Fi SSID (overrides secrets.h; enables Web-Flasher setup)
   char          wifiPass[65];         // Optional NVS Wi-Fi password

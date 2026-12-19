@@ -127,7 +127,7 @@ bool WTWRouter::routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool f
     return false;
   }
 
-  if (_seenCache.isSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs)) {
+  if (_seenCache.isSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs, pkt.bootCount)) {
     _stats.droppedLoopOrDup++;
     return false;
   }
@@ -253,7 +253,7 @@ bool WTWRouter::routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool f
     }
   }
 
-  _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs);
+  _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs, pkt.bootCount);
   umIncrementHopCount(&outPkt);
 
   if (!_loraTxQueue.push(outPkt, nowMs, false, hamMode)) {
@@ -283,7 +283,7 @@ bool WTWRouter::routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool r
     return false;
   }
 
-  if (_seenCache.isSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs)) {
+  if (_seenCache.isSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs, pkt.bootCount)) {
     _stats.droppedLoopOrDup++;
     return false;
   }
@@ -310,7 +310,7 @@ bool WTWRouter::routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool r
     }
   }
 
-  _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs);
+  _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs, pkt.bootCount);
   bool forMyClusterPeer = clusterActive && !umMacIsZero(pkt.targetWijkMac) &&
                           !umMacIsBroadcast(pkt.targetWijkMac) &&
                           (_clusterDir->find(pkt.targetWijkMac) != nullptr);

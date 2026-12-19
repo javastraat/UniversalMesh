@@ -3,6 +3,7 @@
 #if defined(ESP32) && defined(UM_FEATURE_WEBCONFIG)
 
 #include "UMCrypto.h"
+#include "UMAdmin.h"
 #include <esp_wifi.h>
 #include <esp_system.h>
 #include <stdlib.h>
@@ -226,6 +227,10 @@ void UMWebConfig::registerRoutes() {
   _server.on("/chat", HTTP_POST, [this]() { handleChatPost(); });
   _server.on("/discover", HTTP_POST, [this]() { handleDiscoverPost(); });
   _server.on("/register_wijk", HTTP_POST, [this]() { handleRegisterWijkPost(); });
+  _server.on("/wijk_page", HTTP_POST, [this]() { handleWijkPagePost(); });
+  _server.on("/wijk_page", HTTP_GET, [this]() { handleWijkPageGet(); });
+  _server.on("/wijk_admin", HTTP_POST, [this]() { handleWijkAdminPost(); });
+  _server.on("/screen.bmp", HTTP_GET, [this]() { handleScreenshot(); });
   _server.on("/save", HTTP_POST, [this]() { handleSave(); });
   _server.on("/reset", HTTP_POST, [this]() { handleReset(); });
   _server.on("/reboot", HTTP_POST, [this]() { handleReboot(); });
@@ -440,7 +445,7 @@ String UMWebConfig::buildStatusHtml() {
   html += F("<div class='card'><div class='row' style='justify-content:space-between;margin-bottom:6px'>"
             "<h2 style='margin:0'>Known Wijk Routes (1–3 Hops)</h2>"
             "<button type='button' class='btn-s' style='margin:0;padding:5px 10px;font-size:.8rem' onclick='discoverNow()'>Discover / Refresh</button>"
-            "</div><div id='wijkbox'>No neighbor Wijks discovered yet.</div></div>");
+            "</div><div id='wijkbox'>No neighbor Wijks discovered yet.</div><div id='pagebox'></div></div>");
 
   // 5. Telephone-Style Mesh Test Chat Card
   if (_chatSendHandler) {
@@ -479,11 +484,22 @@ String UMWebConfig::buildStatusHtml() {
   html += F("<script>"
             "function esc(s){return String(s).replace(/[&<>\"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',\"'\":'&#39;'}[m]));}"
             "function shortMac(m){return m&&m.length>=17?m.slice(9):m;}"
+            // WTW repeater icon: a mast with radio waves (as on the D1L)
+            "const RPT_ICON='<svg width=\"15\" height=\"15\" viewBox=\"0 0 18 18\" style=\"vertical-align:-2px;margin-left:5px\" "
+            "fill=\"none\" stroke=\"#58a6ff\" stroke-width=\"1.6\"><title>WTW repeater</title><circle cx=\"9\" cy=\"6\" r=\"1.6\" fill=\"#58a6ff\"/>"
+            "<path d=\"M9 6v11M9 10l-4 7M9 10l4 7M5 2.5a5 5 0 0 0 0 7M13 2.5a5 5 0 0 1 0 7M2.5 1a8 8 0 0 0 0 10M15.5 1a8 8 0 0 1 0 10\"/></svg>';"
+            // Distance and compass direction from this Wijk to another (both need a position)
+            "function wDist(a1,o1,a2,o2){if(!a1&&!o1||!a2&&!o2)return '-';const r=Math.PI/180,"
+            "dl=(a2-a1)*r,dn=(o2-o1)*r,h=Math.sin(dl/2)**2+Math.cos(a1*r)*Math.cos(a2*r)*Math.sin(dn/2)**2,"
+            "m=12742000*Math.asin(Math.sqrt(h)),y=Math.sin(dn)*Math.cos(a2*r),"
+            "x=Math.cos(a1*r)*Math.sin(a2*r)-Math.sin(a1*r)*Math.cos(a2*r)*Math.cos(dn),"
+            "b=(Math.atan2(y,x)/r+360)%360,c=['N','NE','E','SE','S','SW','W','NW'][Math.round(b/45)%8];"
+            "return (m<1000?Math.round(m)+' m':(m/1000).toFixed(m<10000?1:0)+' km')+' '+c;}"
             "function syncWijkDropdown(wijks){"
             "const sel=document.getElementById('twSel');if(!sel)return;"
             "const cur=sel.value;"
             "const opts=[{v:'00:00:00:00:00:00',t:'Local Wijk Only (no prefix)'}];"
-            "(wijks||[]).forEach(w=>{"
+            "(wijks||[]).forEach(w=>{if(w.role==='WTW-RPT')return;"   // no chat to a repeater: nobody reads it there
             "const via=(w.hops>1&&w.nextHopMac)?(' via '+shortMac(w.nextHopMac)):'';"
             "opts.push({v:w.wijkMac,t:w.wijkMac+(w.name?(' ('+w.name+', '+w.hops+'h'+via+')'):(' ('+w.hops+'h'+via+')'))});});"
             "opts.push({v:'FF:FF:FF:FF:FF:FF',t:'All Wijks (Broadcast)'});"
@@ -504,7 +520,8 @@ String UMWebConfig::buildStatusHtml() {
             "+'<b>WiFi:</b> '+(d.wifiConnected?esc(d.ip):'OFF')+' (Ch '+d.wifiChannel+') | <b>MQTT:</b> '+(d.mqttConnected?'OK':'OFF')+' | <b>Cluster:</b> '+(d.clusterMode?('ON ('+esc(d.clusterName)+', '+((d.clusterPeers||[]).length)+' peers)'):'OFF')+'<br>'"
             "+'<b>Mesh:</b> TX '+d.tx+' | RX '+d.rx+' | Fwd Mesh '+d.fwdMesh+' | Fwd MQTT '+d.fwdMqtt+' | Cluster '+d.clusterBridged+' | 112: '+d.emergency112+'<br>'"
             "+'<b>LoRa:</b> '+(d.loraWtwEnabled?('TX '+d.loraTx+' | RX '+d.loraRx+' | Fwd '+d.fwdLoRa+' | RSSI '+d.lastLoRaRssi+' dBm'+(d.lastLoRaCallsign?(' ('+esc(d.lastLoRaCallsign)+')'):'')):'Disabled (Local Coordinator fallback)')+'<br>'"
-            "+'<b>Last Event:</b> '+esc(d.lastEvent)+' &nbsp;<a href=\"/status\" style=\"color:#58a6ff\">[JSON]</a>';"
+            "+'<b>Last Event:</b> '+esc(d.lastEvent)+' &nbsp;<a href=\"/status\" style=\"color:#58a6ff\">[JSON]</a>'"
+            "+(scrOn?' <a href=\"/screen.bmp\" target=\"_blank\" style=\"color:#58a6ff\">[Screen]</a>':'');"
             "const pub=d.lastPublicMsg?('<b>['+esc(d.lastPublicFrom||'?')+']</b> '+esc(d.lastPublicMsg)):'No Channel 1 message yet.';"
             "document.getElementById('pubbox').innerHTML=pub;"
             "const lb=document.getElementById('localwijkbox');"
@@ -526,12 +543,52 @@ String UMWebConfig::buildStatusHtml() {
             "if(dl&&d.activeClients){dl.innerHTML=d.activeClients.map(c=>'<option value=\"'+esc(c.mac)+'\">'+esc(c.name||c.mac)+'</option>').join('');}"
             "const wb=document.getElementById('wijkbox');"
             "if(!d.knownWijks||!d.knownWijks.length){wb.innerHTML='<small style=\"color:#8b949e\">No neighbor Wijks responded yet.</small>';}"
-            "else{wb.innerHTML='<table><tr><th>Wijk Prefix (MAC)</th><th>Name</th><th>Route</th><th>Clients</th><th>Age</th></tr>'+d.knownWijks.map(w=>{"
-            "const rt=(w.hops<=1)?'Direct (1h)':(w.hops+'h via '+shortMac(w.nextHopMac||'?'));"
-            "return '<tr><td class=\"mono\"><b>'+esc(w.wijkMac)+'</b></td><td>'+esc(w.name||'-')+'</td><td class=\"mono\">'+esc(rt)+'</td><td>'+w.clients+'</td><td>'+w.ageSec+'s</td></tr>';}).join('')+'</table>';}"
+            // One cell for name + MAC (short, full one on hover), short route text, no breaks inside a value; the table
+            // scrolls sideways inside the card if it still does not fit
+            "else{wb.innerHTML='<div style=\"overflow-x:auto\"><table><tr><th>Wijk</th><th>Route</th><th>Role</th><th>Signal</th><th>Distance</th><th>Clients</th><th>Age</th>'+(pageOn?'<th></th>':'')+'</tr>'+d.knownWijks.map(w=>{"
+            "const rt=(w.hops<=1)?'Direct':(w.hops+'h via '+shortMac(w.nextHopMac||'?'));"
+            // Signal: of the Wijk itself when direct, else of the next hop that told us about it (greyed)
+            "const sg=(w.rssi||w.rssi===0)?((w.hops<=1)?w.rssi+' dBm':'<span style=\"color:#8b949e\" title=\"signal of the next hop\">'+w.rssi+' dBm</span>'):'-';"
+            "const ds=wDist(d.lat,d.lon,w.lat,w.lon);"
+            "const bt=(lbl,fn)=>'<button type=\"button\" class=\"btn-s\" style=\"margin:2px 4px 2px 0;padding:4px 8px;font-size:.78rem\" data-mac=\"'+esc(w.wijkMac)+'\" data-name=\"'+esc(w.name||'')+'\" onclick=\"'+fn+'\">'+lbl+'</button>';"
+            "const pg=pageOn?'<td>'+bt('Status','askPage(this)')+((adminOn&&w.role==='WTW-RPT')?bt('Reboot','sendAdmin(this,\\'reboot\\')')+bt('DFU','sendAdmin(this,\\'dfu\\')'):'')+'</td>':'';"
+            "const nw='<td style=\"white-space:nowrap\">';"
+            "return '<tr>'+nw+'<b>'+esc(w.name||shortMac(w.wijkMac))+'</b>'+(w.role==='WTW-RPT'?RPT_ICON:'')"
+            "+'<br><small class=\"mono\" style=\"color:#8b949e\" title=\"'+esc(w.wijkMac)+'\">'+esc(shortMac(w.wijkMac))+'</small></td>'"
+            "+nw+esc(rt)+'</td>'+nw+esc(w.role||'-')+'</td>'+nw+sg+'</td>'+nw+esc(ds)+'</td><td>'+w.clients+'</td>'+nw+w.ageSec+'s</td>'+pg+'</tr>';}).join('')+'</table></div>';}"
             "syncWijkDropdown(d.knownWijks);"
             "}catch(e){}}"
             "async function discoverNow(){await fetch('/discover',{method:'POST'});setTimeout(loadStatus,1200);}");
+
+  // Wijk status page: ask over LoRa, then look for the answer every 2 s for up to 20 s
+  html += _pageRequestHandler && _pageGetHandler ? F("var pageOn=1;") : F("var pageOn=0;");
+  html += _adminHandler ? F("var adminOn=1;") : F("var adminOn=0;");
+  html += _screenshotHandler ? F("var scrOn=1;") : F("var scrOn=0;");
+  html += F("let pageT=null;"
+            "async function askPage(b){const mac=b.dataset.mac,nm=b.dataset.name||mac;"
+            "const pb=document.getElementById('pagebox');clearInterval(pageT);"
+            "pb.innerHTML='<p><small style=\"color:#58a6ff\">Asking '+esc(nm)+' for its status over LoRa...</small></p>';"
+            "let r={};try{r=await(await fetch('/wijk_page',{method:'POST',body:new URLSearchParams({wijkMac:mac})})).json();}catch(e){}"
+            "if(!r.ok){pb.innerHTML='<p><small style=\"color:#f85149\">Could not send the request.</small></p>';return;}"
+            "pollPage(mac,nm,'status');}"
+            "async function sendAdmin(b,op){const mac=b.dataset.mac,nm=b.dataset.name||mac;"
+            "const q=op==='dfu'?'Put '+nm+' into Bluetooth update mode?\\n\\nIt stops relaying and waits for a firmware update over Bluetooth, '"
+            "+'from anyone nearby, until someone updates it or it is power-cycled. Only do this with the DFU app ready nearby.'"
+            ":'Reboot '+nm+'?';if(!confirm(q))return;"
+            "const pb=document.getElementById('pagebox');clearInterval(pageT);"
+            "pb.innerHTML='<p><small style=\"color:#58a6ff\">Sending '+op+' to '+esc(nm)+' over LoRa...</small></p>';"
+            "let r={};try{r=await(await fetch('/wijk_admin',{method:'POST',headers:{'X-UM-CLI':'1'},body:new URLSearchParams({wijkMac:mac,op:op})})).json();}catch(e){}"
+            "if(!r.ok){pb.innerHTML='<p><small style=\"color:#f85149\">Not sent: '+esc(r.error||'no answer from this Wijk (log in?)')+'</small></p>';return;}"
+            "pollPage(mac,nm,'answer to '+op);}"
+            "function pollPage(mac,nm,what){const pb=document.getElementById('pagebox');"
+            "const t0=Date.now();"
+            "const show=(g,note)=>'<p style=\"margin:10px 0 4px\"><b>'+esc(nm)+'</b> <small style=\"color:#8b949e\">'+note+'</small></p>'"
+            "+'<pre style=\"background:#0d1117;border:1px solid #30363d;border-radius:6px;padding:8px;white-space:pre-wrap;margin:0\">'+esc(g.text)+'</pre>';"
+            "pageT=setInterval(async()=>{const el=(Date.now()-t0)/1000;let g={};"
+            "try{g=await(await fetch('/wijk_page?wijkMac='+encodeURIComponent(mac))).json();}catch(e){}"
+            "if(g.ok&&g.ageSec<=el+1){clearInterval(pageT);pb.innerHTML=show(g,what+', received '+g.ageSec+'s ago');}"
+            "else if(el>20){clearInterval(pageT);pb.innerHTML='<p><small style=\"color:#d29922\">No answer from '+esc(nm)+': out of range, or no '+what+'.</small></p>'"
+            "+(g.ok?show(g,'older page, received '+g.ageSec+'s ago'):'');}},2000);}");
 
   if (_chatSendHandler) {
     html += F("document.getElementById('chSel').addEventListener('change',e=>{"
@@ -656,6 +713,14 @@ String UMWebConfig::buildConfigHtml(const char* statusMsg) {
                  : "<div class='meta' style='color:#f0883e;margin:4px 0'>Status: Using public default base key. Set a shared secret below for private Custom Channels 2&ndash;4. (Public Ch 1 &amp; 112 remain open by design.)</div>");
   html += F("<label>New Network Key (blank = keep current, max 32 chars)<input type='password' name='networkKey' maxlength='32' value=''></label>"
             "<label class='chk'><input type='checkbox' name='clearNetworkKey' value='1'> Clear custom Network Key (revert to default)</label>"
+            "</div>");
+  html += F("<div style='padding:8px;margin-top:8px;border:1px solid #30363d;border-radius:4px;background:#0d1117'>"
+            "<b>Repeater Admin Key</b>");
+  html += String(cfg.adminKey[0]
+                 ? "<div class='meta' style='color:#3fb950;margin:4px 0'>Status: set. WTW repeaters with the same key take Reboot / DFU from this Wijk.</div>"
+                 : "<div class='meta' style='color:#8b949e;margin:4px 0'>Status: not set. Set the same passphrase here and on the repeater (serial: <code>set adminkey ...</code>) to reboot it or start its Bluetooth update remotely.</div>");
+  html += F("<label>New Admin Key (blank = keep current, max 32 chars)<input type='password' name='adminKey' maxlength='32' value=''></label>"
+            "<label class='chk'><input type='checkbox' name='clearAdminKey' value='1'> Clear Admin Key</label>"
             "</div></div>");
 
   // Wi-Fi & MQTT Network Override Card (enables zero-code Web-Flasher setup via Captive Portal)
@@ -861,7 +926,7 @@ void UMWebConfig::handleStatusJson() {
       char wMac[18], nhMac[18];
       umMacToString(e->wijkMac, wMac);
       umMacToString(e->nextHopMac, nhMac);
-      const char* rLbl = (e->role == 2) ? "WTW-GW" : ((e->role == 1) ? "COORD" : "NODE");
+      const char* rLbl = (e->role == 3) ? "WTW-RPT" : (e->role == 2) ? "WTW-GW" : ((e->role == 1) ? "COORD" : "NODE");
       uint32_t ageSec = (uint32_t)(now - e->lastSeenMs) / 1000UL;
       json += "{\"wijkMac\":\"" + String(wMac) + "\"" +
               ",\"nextHopMac\":\"" + String(nhMac) + "\"" +
@@ -969,6 +1034,83 @@ void UMWebConfig::handleDiscoverPost() {
   if (_config && _config->data().lockStatusPage && !requireAuth()) return;
   bool ok = _discoverHandler ? _discoverHandler() : false;
   _server.send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
+}
+
+// Wijk status page: POST asks the Wijk (wijkMac) for its page over LoRa; GET returns the last page it sent
+void UMWebConfig::handleWijkPagePost() {
+  if (_config && _config->data().lockStatusPage && !requireAuth()) return;
+  uint8_t mac[6] = {0};
+  bool ok = _pageRequestHandler && _server.hasArg("wijkMac") && umParseMacString(_server.arg("wijkMac").c_str(), mac) &&
+            _pageRequestHandler(mac);
+  _server.send(200, "application/json", ok ? "{\"ok\":true}" : "{\"ok\":false}");
+}
+
+void UMWebConfig::handleWijkPageGet() {
+  if (_config && _config->data().lockStatusPage && !requireAuth()) return;
+  uint8_t mac[6] = {0};
+  uint32_t ageMs = 0;
+  const char* text = nullptr;
+  if (_pageGetHandler && _server.hasArg("wijkMac") && umParseMacString(_server.arg("wijkMac").c_str(), mac)) {
+    text = _pageGetHandler(mac, &ageMs);
+  }
+  if (!text) {
+    _server.send(200, "application/json", "{\"ok\":false}");
+    return;
+  }
+  String json = "{\"ok\":true,\"ageSec\":" + String(ageMs / 1000UL) + ",\"text\":\"" + jsonEscape(text) + "\"}";
+  _server.send(200, "application/json", json);
+}
+
+namespace {
+// Streams what a screenshot handler writes as HTTP chunks
+class UMChunkPrint : public Print {
+  public:
+    explicit UMChunkPrint(WebServer& s) : _s(s) {}
+    size_t write(uint8_t c) override { return write(&c, 1); }
+    size_t write(const uint8_t* b, size_t n) override {
+      _s.sendContent((const char*)b, n);
+      return n;
+    }
+  private:
+    WebServer& _s;
+};
+}  // namespace
+
+// The device's screen as a BMP: always behind the web password (it can show chat and settings)
+void UMWebConfig::handleScreenshot() {
+  if (!requireAuth()) return;
+  if (!_screenshotHandler) {
+    _server.send(404, "text/plain", "no screen");
+    return;
+  }
+  _server.sendHeader("Cache-Control", "no-store");
+  _server.sendHeader("Content-Disposition", "inline; filename=\"screen.bmp\"");
+  _server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  _server.send(200, "image/bmp", "");
+  UMChunkPrint out(_server);
+  _screenshotHandler(out);
+  _server.sendContent("");   // last chunk
+}
+
+// Admin command to a Wijk (reboot / Bluetooth update mode on a WTW repeater): always behind the web password
+void UMWebConfig::handleWijkAdminPost() {
+  if (!requireAuth() || !requireCsrf()) return;
+  uint8_t mac[6] = {0};
+  String op = _server.arg("op");
+  uint8_t code = op == "reboot" ? UM_ADMIN_OP_REBOOT : op == "dfu" ? UM_ADMIN_OP_DFU_BLE : 0;
+  if (!_adminHandler || !code || !_server.hasArg("wijkMac") || !umParseMacString(_server.arg("wijkMac").c_str(), mac)) {
+    _server.send(400, "application/json", "{\"ok\":false,\"error\":\"bad request\"}");
+    return;
+  }
+  static const char* const kErr[] = {"", "no admin key set (Config)", "clock not set yet (no NTP)", "bad target",
+                                     "send failed (duty cycle?)"};
+  int r = _adminHandler(mac, code);
+  if (r == 0) {
+    _server.send(200, "application/json", "{\"ok\":true}");
+  } else {
+    String err = (r > 0 && r < 5) ? kErr[r] : "error";
+    _server.send(200, "application/json", "{\"ok\":false,\"error\":\"" + err + "\"}");
+  }
 }
 
 void UMWebConfig::handleRegisterWijkPost() {
@@ -1117,6 +1259,16 @@ void UMWebConfig::handleSave() {
     if (nk.length() > 0) {
       strncpy(next.networkKey, nk.c_str(), sizeof(next.networkKey) - 1);
       next.networkKey[sizeof(next.networkKey) - 1] = '\0';
+    }
+  }
+  if (_server.hasArg("clearAdminKey")) {
+    next.adminKey[0] = '\0';
+  } else if (_server.hasArg("adminKey")) {
+    String ak = _server.arg("adminKey");
+    ak.trim();
+    if (ak.length() > 0) {
+      strncpy(next.adminKey, ak.c_str(), sizeof(next.adminKey) - 1);
+      next.adminKey[sizeof(next.adminKey) - 1] = '\0';
     }
   }
   next.lockStatusPage = _server.hasArg("lockStatusPage");

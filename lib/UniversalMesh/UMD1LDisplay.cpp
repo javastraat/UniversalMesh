@@ -158,7 +158,7 @@ UMD1LDisplay::UMD1LDisplay()
     _touchX(0), _touchY(0), _touchDownMs(0), _lastTouchPollMs(0),
     _brightStep(2), _timeoutStep(1),
     _edit(EDIT_NONE), _shift(false),
-    _chan(0), _unreadMask(0), _lastChatId(0), _ack112(0), _pickerOpen(false), _wijkOpen(false), _confirm(CONFIRM_NONE),
+    _chan(0), _unreadMask(0), _lastChatId(0), _ack112(0), _pickerOpen(false), _wijkOpen(false), _wijkPageView(false), _pageAskMs(0), _pageSeenVer(0), _adminOp(0), _confirm(CONFIRM_NONE),
     _noticeMs(0), _sub(SUB_NONE), _scanning(false), _netCount(0) {
   _editBuf[0] = '\0';
   _chatText[0] = '\0';
@@ -246,6 +246,46 @@ void UMD1LDisplay::paint(const UMDisplayState* s) {
   }
 }
 
+// Screenshot: the same strips as paint(), as a top-down 24-bit BMP (negative height), not sent to the panel.
+// paint() redraws every strip before it compares, so borrowing gStrip here changes nothing on screen.
+bool UMD1LDisplay::screenshot(const UMDisplayState& s, Print& out) {
+  if (!_ok || _splash || !gStrip) return false;
+  const uint32_t rowBytes = W * 3, imgBytes = rowBytes * H;
+  uint8_t* row = (uint8_t*)malloc(rowBytes);
+  if (!row) return false;
+  uint8_t hdr[54] = {0};
+  auto put32 = [&hdr](int at, uint32_t v) { for (int i = 0; i < 4; i++) hdr[at + i] = (uint8_t)(v >> (8 * i)); };
+  hdr[0] = 'B'; hdr[1] = 'M';
+  put32(2, 54 + imgBytes);   // file size
+  put32(10, 54);             // pixel data offset
+  put32(14, 40);             // BITMAPINFOHEADER
+  put32(18, W);
+  put32(22, (uint32_t)(-H)); // top-down rows
+  hdr[26] = 1;               // planes
+  hdr[28] = 24;              // bits per pixel
+  put32(34, imgBytes);
+  put32(38, 2835); put32(42, 2835);   // 72 dpi
+  out.write(hdr, sizeof hdr);
+  for (int b = 0; b < BANDS; b++) {
+    gPen.oy = b * BAND_H;
+    gStrip->clearClipRect();
+    drawFrame(s);
+    const uint16_t* in = (const uint16_t*)gStrip->getBuffer();
+    for (int y = 0; y < BAND_H; y++) {
+      for (int x = 0; x < W; x++) {
+        uint16_t v = __builtin_bswap16(in[y * W + x]);   // LovyanGFX byte order -> RGB565
+        uint8_t r = (v >> 11) & 0x1F, g = (v >> 5) & 0x3F, bl = v & 0x1F;
+        row[x * 3 + 0] = (uint8_t)((bl << 3) | (bl >> 2));
+        row[x * 3 + 1] = (uint8_t)((g << 2) | (g >> 4));
+        row[x * 3 + 2] = (uint8_t)((r << 3) | (r >> 2));
+      }
+      out.write(row, rowBytes);
+    }
+  }
+  free(row);
+  return true;
+}
+
 // Boot bar: eases toward 95 % over the expected boot time; render() completes it
 void UMD1LDisplay::splashTask(void* arg) {
   UMD1LDisplay* d = (UMD1LDisplay*)arg;
@@ -294,6 +334,7 @@ void UMD1LDisplay::openPage(uint8_t page) {
   _page = page;
   _pickerOpen = false;
   _wijkOpen = false;
+  _wijkPageView = false;
   _sub = SUB_NONE;
   _edit = EDIT_NONE;
   if (_page == PAGE_CHAT) _unreadMask &= ~(1u << _chan);
@@ -334,6 +375,7 @@ void UMD1LDisplay::pollInput(uint32_t now) {
       if (_confirm != CONFIRM_NONE) _confirm = CONFIRM_NONE;
       else if (_edit != EDIT_NONE) _edit = EDIT_NONE;
       else if (_pickerOpen) _pickerOpen = false;
+      else if (_wijkPageView) _wijkPageView = false;
       else if (_wijkOpen) _wijkOpen = false;
       else if (_sub != SUB_NONE) _sub = SUB_NONE;
       else openPage((_page + 1) % PAGE_COUNT);
@@ -464,12 +506,22 @@ void UMD1LDisplay::keyTap(char key) {
 void UMD1LDisplay::drawConfirm(int y0, int y1) {
   gCanvas->fillRect(0, y0, W, y1 - y0, C_PAGE);
   bool red = (_confirm == CONFIRM_112);
+  bool rpt = (_confirm == CONFIRM_RPT_REBOOT || _confirm == CONFIRM_RPT_DFU);
+  char rptName[24] = "this repeater";
+  if (rpt && _mesh) {
+    const UMWijkEntry* e = _mesh->wijkDirectory().find(_wijkSel);
+    if (e && e->wijkName[0]) snprintf(rptName, sizeof rptName, "%s", e->wijkName);
+  }
   int top = y0 + 16, h = y1 - y0 - 32;
   card(16, top, W - 32, h, red ? C_DARKRED : C_CARD, red ? C_RED : C_LINE);
   gCanvas->setTextDatum(textdatum_t::top_center);
   gCanvas->setFont(&fonts::FreeSansBold18pt7b);
   gCanvas->setTextColor(C_WHITE);
-  const char* title = red ? "112 EMERGENCY" : (_confirm == CONFIRM_RESTART) ? "Restart now?" : "Setup mode?";
+  const char* title = red ? "112 EMERGENCY"
+                    : (_confirm == CONFIRM_RESTART)    ? "Restart now?"
+                    : (_confirm == CONFIRM_RPT_REBOOT) ? "Reboot repeater?"
+                    : (_confirm == CONFIRM_RPT_DFU)    ? "Bluetooth update?"
+                                                       : "Setup mode?";
   gCanvas->drawString(title, W / 2, top + 18);
   gCanvas->setFont(&fonts::FreeSans12pt7b);
   gCanvas->setTextColor(red ? C_ONBLUE : C_SOFT);
@@ -481,6 +533,21 @@ void UMD1LDisplay::drawConfirm(int y0, int y1) {
     int n = wrapText(_chatText, W - 80, lines, 3);
     gCanvas->setTextColor(C_WHITE);
     for (int i = 0; i < n; i++) gCanvas->drawString(lines[i], W / 2, top + 134 + i * 28);
+  } else if (_confirm == CONFIRM_RPT_REBOOT) {
+    gCanvas->setTextColor(C_TEXT);
+    gCanvas->drawString(rptName, W / 2, top + 66);
+    gCanvas->setTextColor(C_SOFT);
+    gCanvas->drawString("restarts over LoRa (signed", W / 2, top + 100);
+    gCanvas->drawString("with the admin key).", W / 2, top + 126);
+  } else if (_confirm == CONFIRM_RPT_DFU) {
+    gCanvas->setTextColor(C_TEXT);
+    gCanvas->drawString(rptName, W / 2, top + 66);
+    gCanvas->setTextColor(C_ORANGE);
+    gCanvas->drawString("stops relaying and waits for", W / 2, top + 100);
+    gCanvas->drawString("a Bluetooth update from anyone", W / 2, top + 126);
+    gCanvas->drawString("nearby, until power-cycled.", W / 2, top + 152);
+    gCanvas->setTextColor(C_SOFT);
+    if (top + 212 < top + h - 72) gCanvas->drawString("Only with the DFU app ready.", W / 2, top + 186);   // not with the 112 banner
   } else if (_confirm == CONFIRM_RESTART) {
     gCanvas->drawString("The new settings apply", W / 2, top + 66);
     gCanvas->drawString("after a restart.", W / 2, top + 92);
@@ -490,8 +557,12 @@ void UMD1LDisplay::drawConfirm(int y0, int y1) {
   }
   int by = top + h - 72, bw = (W - 32 - 48) / 2;
   button(32, by, bw, 56, "Cancel", C_LINE, C_TEXT);
-  button(48 + bw, by, bw, 56, red ? "SEND 112" : (_confirm == CONFIRM_RESTART) ? "Restart" : "Setup",
-         red ? C_RED : C_ACCENT);
+  const char* ok = red ? "SEND 112"
+                 : (_confirm == CONFIRM_RESTART)    ? "Restart"
+                 : (_confirm == CONFIRM_RPT_REBOOT) ? "Reboot"
+                 : (_confirm == CONFIRM_RPT_DFU)    ? "Start DFU"
+                                                    : "Setup";
+  button(48 + bw, by, bw, 56, ok, red ? C_RED : (_confirm == CONFIRM_RPT_DFU) ? C_ORANGE : C_ACCENT);
 }
 
 void UMD1LDisplay::confirmTap(int x, int y) {
@@ -557,12 +628,17 @@ void UMD1LDisplay::drawHeader(const UMDisplayState& s) {
 }
 
 void UMD1LDisplay::drawStatusPage(const UMDisplayState& s, int y0, int y1) {
-  (void)y1;
-  char buf[48];
-  int y = y0 + 12;
+  char buf[24];
+
+  // 3 x 4 tiles: the links on top, then the counters. Their height follows the room (the 112 banner takes some).
+  const int gap = 8, x0 = 12, tw = (W - 2 * x0 - 2 * gap) / 3;
+  const int top = y0 + 10;
+  int th = (y1 - 8 - top - 3 * gap) / 4;
+  if (th > 80) th = 80;
+  auto tx = [&](int col) { return x0 + col * (tw + gap); };
+  auto ty = [&](int row) { return top + row * (th + gap); };
 
   // Links: Wi-Fi, MQTT, LoRa
-  const int lw = 148, lh = 92, gap = 8, x0 = 12;
   struct Link { const char* title; const char* value; const char* sub; uint16_t colour; };
   char wifiSub[24], loraSub[24];
   snprintf(wifiSub, sizeof wifiSub, "channel %u", (unsigned)s.wifiChannel);
@@ -573,65 +649,60 @@ void UMD1LDisplay::drawStatusPage(const UMDisplayState& s, int y0, int y1) {
     { "Wi-Fi", s.wifiConnected ? (s.ipStr ? s.ipStr : "") : "offline", s.wifiConnected ? wifiSub : "",
       s.wifiConnected ? C_GREEN : C_RED },
     { "MQTT", s.mqttConnected ? "connected" : "offline", "", s.mqttConnected ? C_GREEN : C_ORANGE },
-    { "LoRa", s.loraBand == 1 ? "433 MHz" : s.loraBand == 2 ? "868 MHz" : "off", loraSub,
+    { "LoRa", s.loraBand == 1 ? "433 MHz" : s.loraBand == 2 ? "868 MHz" : "off", s.loraBand ? loraSub : "",
       s.loraBand ? C_GREEN : C_SOFT },
   };
   for (int i = 0; i < 3; i++) {
-    int x = x0 + i * (lw + gap);
-    card(x, y, lw, lh);
-    dot(x + 18, y + 22, links[i].colour);
-    gCanvas->setTextDatum(textdatum_t::top_left);
+    int x = tx(i), y = ty(0);
+    card(x, y, tw, th);
+    dot(x + 18, y + 17, links[i].colour);
+    gCanvas->setTextDatum(textdatum_t::middle_left);
     gCanvas->setFont(&fonts::FreeSans9pt7b);
     gCanvas->setTextColor(C_SOFT);
-    gCanvas->drawString(links[i].title, x + 32, y + 12);
+    gCanvas->drawString(links[i].title, x + 32, y + 17);
     gCanvas->setFont(&fonts::FreeSansBold9pt7b);
     gCanvas->setTextColor(C_TEXT);
-    gCanvas->drawString(links[i].value, x + 12, y + 40);
+    gCanvas->drawString(links[i].value, x + 12, y + th * 50 / 100 + 2);
     gCanvas->setFont(&fonts::FreeSans9pt7b);
     gCanvas->setTextColor(C_SOFT);
-    gCanvas->drawString(links[i].sub, x + 12, y + 64);
+    gCanvas->drawString(links[i].sub, x + 12, y + th * 78 / 100);
   }
-  y += lh + 12;
 
-  // Counters
-  size_t wijks = _mesh ? _mesh->wijkDirectory().count() : 0;
+  // Counters. Wijks and WTW repeaters apart: a repeater is no Wijk with clients.
+  size_t wijks = 0, repeaters = 0;
+  if (_mesh) _mesh->wijkDirectory().countByRole(&wijks, &repeaters);
   struct Count { const char* title; uint32_t value; };
-  Count counts[6] = {
-    { "Clients", s.clientCount }, { "Wijks heard", (uint32_t)wijks }, { "Fwd LoRa", s.fwdLoRaCount },
-    { "RX", s.rxCount },          { "TX", s.txCount },                { "Fwd mesh", s.fwdMeshCount },
+  const Count counts[7] = {
+    { "Clients", s.clientCount }, { "Wijks", (uint32_t)wijks }, { "Repeaters", (uint32_t)repeaters },
+    { "RX", s.rxCount },          { "TX", s.txCount },          { "Fwd mesh", s.fwdMeshCount },
+    { "Fwd LoRa", s.fwdLoRaCount },
   };
-  const int cw = 148, ch = 76;
-  for (int i = 0; i < 6; i++) {
-    int x = x0 + (i % 3) * (cw + gap);
-    int yy = y + (i / 3) * (ch + gap);
-    card(x, yy, cw, ch);
-    gCanvas->setTextDatum(textdatum_t::top_left);
-    gCanvas->setFont(&fonts::FreeSans9pt7b);
-    gCanvas->setTextColor(C_SOFT);
-    gCanvas->drawString(counts[i].title, x + 12, yy + 10);
-    gCanvas->setFont(&fonts::FreeSansBold18pt7b);
-    gCanvas->setTextColor(C_TEXT);
+  for (int i = 0; i < 7; i++) {
     snprintf(buf, sizeof buf, "%lu", (unsigned long)counts[i].value);
-    gCanvas->drawString(buf, x + 12, yy + 34);
+    bigTile(tx(i % 3), ty(1 + i / 3), tw, th, counts[i].title, buf);
   }
-  y += 2 * ch + gap + 12;
 
-  // Last event
-  int eh = (H - TABS_H - 12) - y;
-  if (eh > 40) {
-    card(x0, y, W - 2 * x0, eh);
-    gCanvas->setTextDatum(textdatum_t::top_left);
-    gCanvas->setFont(&fonts::FreeSans9pt7b);
-    gCanvas->setTextColor(C_SOFT);
-    gCanvas->drawString("Last", x0 + 12, y + 10);
-    gCanvas->setFont(&fonts::FreeSans12pt7b);
-    gCanvas->setTextColor(C_TEXT);
-    gCanvas->setClipRect(x0 + 12, y + 32, W - 2 * x0 - 24, eh - 40);
-    gCanvas->setCursor(x0 + 12, y + 34);
-    gCanvas->setTextWrap(true, false);
-    gCanvas->print((s.lastEvent && s.lastEvent[0]) ? s.lastEvent : "-");
-    gCanvas->setTextWrap(false, false);
-    gCanvas->clearClipRect();
+  // Uptime
+  uptimeText(millis() / 1000UL, buf, sizeof buf);
+  bigTile(tx(1), ty(3), tw, th, "Uptime", buf);
+
+  // LoRa duty cycle: the share of the hourly airtime budget used, a plain tile coloured green / orange / red
+  {
+    uint32_t budget = 0, used = 0;
+#if defined(UM_PLUGIN_LORA_EX)
+    if (_mesh && _mesh->isLoRaExActive()) {
+      const DutyCycleTracker& d = _mesh->wtwRouter().dutyCycle();
+      budget = d.getHourlyBudgetMs();
+      used = d.usedMsInWindow(millis());
+    }
+#endif
+    if (!budget) {
+      bigTile(tx(2), ty(3), tw, th, "LoRa duty", "-", nullptr, C_SOFT);
+    } else {
+      unsigned pct = (unsigned)(used * 100ULL / budget);
+      snprintf(buf, sizeof buf, "%u%%", pct);
+      bigTile(tx(2), ty(3), tw, th, "LoRa duty", buf, nullptr, pct < 50 ? C_GREEN : pct < 80 ? C_ORANGE : C_RED);
+    }
   }
 }
 
@@ -677,10 +748,14 @@ void UMD1LDisplay::drawWijksPage(int y0, int y1) {
     gCanvas->setTextDatum(textdatum_t::top_left);
     gCanvas->setFont(&fonts::FreeSansBold9pt7b);
     gCanvas->setTextColor(C_TEXT);
-    gCanvas->drawString(e->wijkName[0] ? e->wijkName : mac, x0 + 12, y + 5);
+    const char* nm = e->wijkName[0] ? e->wijkName : mac;
+    gCanvas->drawString(nm, x0 + 12, y + 5);
+    bool rpt = e->role == MESH_WTW_REPEATER;
+    if (rpt) repeaterIcon(x0 + 12 + gCanvas->textWidth(nm) + 6, y + 2, C_ACCENT);
     gCanvas->setFont(&fonts::FreeSans9pt7b);
     gCanvas->setTextColor(C_SOFT);
-    snprintf(buf, sizeof buf, "%s  -  %u clients", mac, (unsigned)e->clientCount);
+    if (rpt) snprintf(buf, sizeof buf, "%s  -  repeater", mac);
+    else snprintf(buf, sizeof buf, "%s  -  %u clients", mac, (unsigned)e->clientCount);
     gCanvas->drawString(buf, x0 + 12, y + 25);
 
     gCanvas->setFont(&fonts::FreeSansBold9pt7b);
@@ -819,6 +894,10 @@ void UMD1LDisplay::render(const UMDisplayState& s, bool force) {
 
   // Draw at once on a change; the counters, RSSI, ages and last event once a second.
   // Only the strips that changed reach the panel (paint()).
+  if (_mesh && _mesh->pageVersion() != _pageSeenVer) {   // a Wijk status page arrived: show it at once
+    _pageSeenVer = _mesh->pageVersion();
+    _uiVer++;
+  }
   uint32_t h = stateHash(s);
   bool changed = (h != _lastHash);
   if (!force && !changed && now - _lastDrawMs < 1000) return;

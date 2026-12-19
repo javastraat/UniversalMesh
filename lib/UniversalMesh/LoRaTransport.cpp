@@ -1,6 +1,6 @@
 #include "LoRaTransport.h"
 
-#if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
+#if (defined(ESP32) || defined(ARDUINO_ARCH_NRF52)) && defined(UM_PLUGIN_LORA_EX)
 
 #include "WTWRouter.h"
 #if defined(UM_BOARD_SENSECAP_D1L)
@@ -61,6 +61,9 @@ bool LoRaTransport::begin() {
   // CS is an expander bit, driven by RadioLib through the board's HAL
   _spi->begin(UM_LORA_PIN_SCK, UM_LORA_PIN_MISO, UM_LORA_PIN_MOSI, -1);
   umd1l::begin();
+#elif defined(ARDUINO_ARCH_NRF52)
+  // nRF52: the SPI pins come from the board variant
+  _spi->begin();
 #elif defined(UM_LORA_CHIP_LR1121)
   // No CS pin here: RadioLib drives CS itself; hardware CS makes the LR1121 answer -707
   _spi->begin(UM_LORA_PIN_SCK, UM_LORA_PIN_MISO, UM_LORA_PIN_MOSI, -1);
@@ -96,6 +99,12 @@ bool LoRaTransport::begin() {
   digitalWrite(UM_LORA_PIN_PA_EN, HIGH);
   delay(1);
 #endif
+#if defined(UM_LORA_PIN_RXEN) && !defined(UM_LORA_PIN_PA_TX_EN)
+  // RF switch receive side: HIGH = receive (the normal state), LOW while transmitting (sendPacket); DIO2 drives the
+  // transmit side by itself
+  pinMode(UM_LORA_PIN_RXEN, OUTPUT);
+  digitalWrite(UM_LORA_PIN_RXEN, HIGH);
+#endif
   int state = _radio->begin(UM_LORA_FREQ_MHZ, UM_LORA_BW_KHZ, UM_LORA_SF, UM_LORA_CR,
                             UM_LORA_SYNC_WORD, UM_LORA_TX_POWER_DBM, 8, UM_SX1262_TCXO_VOLTAGE, false);
 #if defined(UM_BOARD_SENSECAP_D1L)
@@ -111,6 +120,12 @@ bool LoRaTransport::begin() {
     // Front end TX path: RadioLib sets this pin HIGH while transmitting, LOW while receiving
     _radio->setRfSwitchPins(RADIOLIB_NC, paTxPin);
 #endif
+    // begin() leaves the over-current protection at 60 mA: too little for the PA at full power (22 dBm needs ~120 mA),
+    // the output then stays far below the setting. 140 mA is the SX1262's maximum, as other LoRa firmware sets it.
+    _radio->setCurrentLimit(140);
+    _radio->setRxBoostedGainMode(true);   // ~2 dB better sensitivity for a few mA more in receive
+    UM_DEBUG_PRINTF("[LORA] SX1262 %d dBm, current limit %.0f mA, RX boosted gain on\n", (int)UM_LORA_TX_POWER_DBM,
+                    _radio->getCurrentLimit());
     _radio->setDio1Action(onDioIsr);
   }
 #elif defined(UM_LORA_CHIP_LR1121)
@@ -124,6 +139,9 @@ bool LoRaTransport::begin() {
   if (state == RADIOLIB_ERR_NONE) {
     _radio->setRfSwitchTable(kLr1121RfSwitchPins, kLr1121RfSwitchTable);
     _radio->setRegulatorDCDC();     // RadioLib leaves the LDO on; DC-DC uses less current
+    _radio->setRxBoostedGainMode(true);   // ~2 dB better sensitivity for a few mA more in receive
+    UM_DEBUG_PRINTF("[LORA] LR1121 %d dBm, RX boosted gain on, RX switch DIO5=%d DIO6=%d\n", (int)UM_LORA_TX_POWER_DBM,
+                    (int)UM_LR1121_RX_DIO5, (int)UM_LR1121_RX_DIO6);
     _radio->setIrqAction(onDioIsr);
   }
 #elif defined(UM_LORA_CHIP_SX1276)
@@ -172,7 +190,13 @@ bool LoRaTransport::sendPacket(const uint8_t* data, size_t len, const uint8_t* d
   }
 
   uint32_t t0 = millis();
+#if defined(UM_LORA_CHIP_SX1262) && defined(UM_LORA_PIN_RXEN) && !defined(UM_LORA_PIN_PA_TX_EN)
+  digitalWrite(UM_LORA_PIN_RXEN, LOW);    // receive side off, DIO2 switches the transmit side on
   int state = _radio->transmit(const_cast<uint8_t*>(data), len);
+  digitalWrite(UM_LORA_PIN_RXEN, HIGH);
+#else
+  int state = _radio->transmit(const_cast<uint8_t*>(data), len);
+#endif
   uint32_t elapsed = millis() - t0;
   _lastTxAirtimeMs = (elapsed > 0) ? elapsed : DutyCycleTracker::estimateAirtimeMs(len, UM_LORA_SF, UM_LORA_BW_KHZ);
 
@@ -225,4 +249,4 @@ void LoRaTransport::update() {
   startListening();
 }
 
-#endif // ESP32 && UM_PLUGIN_LORA_EX
+#endif // (ESP32 || NRF52) && UM_PLUGIN_LORA_EX

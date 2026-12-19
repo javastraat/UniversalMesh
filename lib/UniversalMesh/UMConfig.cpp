@@ -48,6 +48,7 @@ void UMConfig::loadDefaults(UMNodeConfig& cfg) {
   safeCopyStr(cfg.webUser, sizeof(cfg.webUser), UM_DEFAULT_WEB_USER);
   safeCopyStr(cfg.webPass, sizeof(cfg.webPass), UM_DEFAULT_WEB_PASS);
   cfg.networkKey[0] = '\0';
+  cfg.adminKey[0] = '\0';
   cfg.lockStatusPage = false;
   cfg.wifiSsid[0]   = '\0';
   cfg.wifiPass[0]   = '\0';
@@ -100,6 +101,7 @@ void UMConfig::sanitize(UMNodeConfig& cfg) {
   cfg.webUser[sizeof(cfg.webUser) - 1] = '\0';
   cfg.webPass[sizeof(cfg.webPass) - 1] = '\0';
   cfg.networkKey[sizeof(cfg.networkKey) - 1] = '\0';
+  cfg.adminKey[sizeof(cfg.adminKey) - 1] = '\0';
   cfg.wifiSsid[sizeof(cfg.wifiSsid) - 1] = '\0';
   cfg.wifiPass[sizeof(cfg.wifiPass) - 1] = '\0';
   cfg.mqttBroker[sizeof(cfg.mqttBroker) - 1] = '\0';
@@ -202,6 +204,7 @@ bool UMConfig::load() {
   getStr("wuser", UM_DEFAULT_WEB_USER, _cfg.webUser, sizeof(_cfg.webUser));
   getStr("wpass", UM_DEFAULT_WEB_PASS, _cfg.webPass, sizeof(_cfg.webPass));
   getStr("netkey", "", _cfg.networkKey, sizeof(_cfg.networkKey));
+  getStr("admkey", "", _cfg.adminKey, sizeof(_cfg.adminKey));
   _cfg.lockStatusPage = prefs.isKey("lockst") ? prefs.getBool("lockst", false) : false;
   getStr("wssid", "", _cfg.wifiSsid, sizeof(_cfg.wifiSsid));
   getStr("wpassw", "", _cfg.wifiPass, sizeof(_cfg.wifiPass));
@@ -275,6 +278,7 @@ bool UMConfig::save() {
   prefs.putString("wuser", _cfg.webUser);
   prefs.putString("wpass", _cfg.webPass);
   prefs.putString("netkey", _cfg.networkKey);
+  prefs.putString("admkey", _cfg.adminKey);
   prefs.putBool("lockst", _cfg.lockStatusPage);
   prefs.putString("wssid", _cfg.wifiSsid);
   prefs.putString("wpassw", _cfg.wifiPass);

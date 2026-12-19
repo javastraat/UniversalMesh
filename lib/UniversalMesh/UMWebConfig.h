@@ -63,6 +63,13 @@ using UMWebChatSendHandler     = bool (*)(const char* channelId,
                                           bool emergency112);
 using UMWebDiscoverHandler     = bool (*)();
 using UMWebRegisterWijkHandler = bool (*)(const uint8_t wijkMac[6], bool savePreferred);
+// Wijk status page: ask a Wijk for its page / the last page it sent (nullptr = none; *ageMs = how long ago)
+using UMWebPageRequestHandler  = bool (*)(const uint8_t wijkMac[6]);
+using UMWebPageGetHandler      = const char* (*)(const uint8_t wijkMac[6], uint32_t* ageMs);
+// Signed admin command (op = UM_ADMIN_OP_*) to a Wijk; returns UniversalMesh::AdminSendResult (0 = sent)
+using UMWebAdminHandler        = int (*)(const uint8_t wijkMac[6], uint8_t op);
+// Screenshot of the device's own screen: writes a complete BMP file to out (false = nothing written)
+using UMWebScreenshotHandler   = bool (*)(Print& out);
 
 /**
  * @brief Lightweight, zero-CDN Tabbed Web-UI & Captive Portal:
@@ -93,6 +100,15 @@ class UMWebConfig {
     void setClusterDirectory(const ClusterDirectory* dir) { _clusterDir = dir; }
     void setDiscoverHandler(UMWebDiscoverHandler handler) { _discoverHandler = handler; }
     void setRegisterWijkHandler(UMWebRegisterWijkHandler handler) { _registerWijkHandler = handler; }
+    // Both set: the Known Wijk Routes table gets a Status button per Wijk (the Wijk status page)
+    void setPageHandlers(UMWebPageRequestHandler request, UMWebPageGetHandler get) {
+      _pageRequestHandler = request;
+      _pageGetHandler = get;
+    }
+    // Set (with the page handlers): WTW repeaters in the Known Wijk Routes table get Reboot / DFU buttons
+    void setAdminHandler(UMWebAdminHandler handler) { _adminHandler = handler; }
+    // Set: GET /screen.bmp (web password) returns what the device's screen shows, and the status page links it
+    void setScreenshotHandler(UMWebScreenshotHandler handler) { _screenshotHandler = handler; }
     void setLocalMac(const uint8_t mac[6]) { umMacCopy(_localMac, mac); }
 
     void addChatMessage(const char* channelId, const char* sender,
@@ -129,6 +145,10 @@ class UMWebConfig {
     UMWebChatSendHandler     _chatSendHandler;
     UMWebDiscoverHandler     _discoverHandler;
     UMWebRegisterWijkHandler _registerWijkHandler;
+    UMWebPageRequestHandler  _pageRequestHandler = nullptr;
+    UMWebPageGetHandler      _pageGetHandler = nullptr;
+    UMWebAdminHandler        _adminHandler = nullptr;
+    UMWebScreenshotHandler   _screenshotHandler = nullptr;
     const WijkDirectory*     _wijkDir;
     const WijkDirectory*     _localWijkDir;
     const ClientDirectory*   _clientDir;
@@ -164,6 +184,10 @@ class UMWebConfig {
     void handleChatPost();
     void handleDiscoverPost();
     void handleRegisterWijkPost();
+    void handleWijkPagePost();
+    void handleWijkPageGet();
+    void handleWijkAdminPost();
+    void handleScreenshot();
     void handleSave();
     void handleReset();
     void handleReboot();

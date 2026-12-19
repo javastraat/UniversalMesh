@@ -12,3 +12,5 @@
 announce.html
 universalmesh_loraex_architektur_antigravity_roadmap.md
 secimpro.md
+__pycache__/
+*.pyc

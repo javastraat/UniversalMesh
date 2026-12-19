@@ -4,10 +4,14 @@
 #include "ITransport.h"
 #include "UMBuildConfig.h"
 
-#if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
+// ESP32 boards, and nRF52840 boards (SenseCAP Solar P1) for a LoRa-only relay
+#if (defined(ESP32) || defined(ARDUINO_ARCH_NRF52)) && defined(UM_PLUGIN_LORA_EX)
   #include <Arduino.h>
   #include <SPI.h>
   #include <RadioLib.h>
+  #ifndef IRAM_ATTR
+    #define IRAM_ATTR        // ESP32 only: keep the interrupt handler in RAM
+  #endif
 
   // --- DEFAULT BOARD PINOUTS (override via build_flags if using custom wiring) ---
   #if defined(UM_BOARD_SENSECAP_D1L)
@@ -25,6 +29,23 @@
     #define UM_LORA_PIN_MOSI umd1l::LORA_MOSI
     #ifndef UM_SX1262_TCXO_VOLTAGE
       #define UM_SX1262_TCXO_VOLTAGE umd1l::TCXO_VOLTAGE
+    #endif
+  #elif defined(UM_BOARD_SENSECAP_P1)
+    // SenseCAP Solar P1 (XIAO nRF52840 Plus + Wio-SX1262): Arduino pin numbers from variants/sensecap_p1.
+    // DIO2 switches the transmit side of the RF switch by itself, UM_LORA_PIN_RXEN the receive side.
+    #ifndef UM_LORA_CHIP_SX1262
+      #define UM_LORA_CHIP_SX1262
+    #endif
+    #define UM_LORA_PIN_NSS  4
+    #define UM_LORA_PIN_DIO1 1
+    #define UM_LORA_PIN_RST  2
+    #define UM_LORA_PIN_BUSY 3
+    #define UM_LORA_PIN_SCK  8     // the SPI pins are fixed in the variant; listed for reference
+    #define UM_LORA_PIN_MISO 9
+    #define UM_LORA_PIN_MOSI 10
+    #define UM_LORA_PIN_RXEN 5
+    #ifndef UM_SX1262_TCXO_VOLTAGE
+      #define UM_SX1262_TCXO_VOLTAGE 1.8f
     #endif
   #elif defined(ARDUINO_heltec_wifi_lora_32_V3) || defined(ARDUINO_HELTEC_WIFI_LORA_32_V3)
     #ifndef UM_LORA_CHIP_SX1262
@@ -200,5 +221,5 @@ class LoRaTransport : public ITransport {
     bool startListening();
 };
 
-#endif // ESP32 && UM_PLUGIN_LORA_EX
+#endif // (ESP32 || NRF52) && UM_PLUGIN_LORA_EX
 #endif // UM_LORA_TRANSPORT_H

@@ -132,12 +132,11 @@ static void onGatewayV2Rx(const MeshPacketV2* pkt, const uint8_t* payload, size_
 }
 #endif
 
-static void refreshGatewayDisplay(bool apMode, bool force = false) {
 #if defined(UM_FEATURE_DISPLAY)
-  static char wijkShort[9] = {0};
+// What the screen shows; ip and wijkShort hold the strings st points to
+static void fillDisplayState(UMDisplayState& st, bool apMode, String& ip, char wijkShort[9]) {
   umMacToShortString(gateway.mesh().localMac(), wijkShort);
 
-  UMDisplayState st = {};
   st.role = (umConfig.data().loraBand == 1) ? "WTW-433" : "WTW-868";
   st.channelName = umConfig.data().channel;
   st.wijkIdStr = wijkShort;
@@ -150,7 +149,7 @@ static void refreshGatewayDisplay(bool apMode, bool force = false) {
 #endif
   st.wifiConnected = (!apMode && WiFi.status() == WL_CONNECTED);
   st.mqttConnected = gateway.isMqttConnected();
-  String ip = st.wifiConnected ? WiFi.localIP().toString() : "";
+  ip = st.wifiConnected ? WiFi.localIP().toString() : "";
   st.ipStr = ip.c_str();
   st.loraBand = umConfig.data().loraBand;
   const UMMeshStats& ms = gateway.mesh().stats();
@@ -164,6 +163,15 @@ static void refreshGatewayDisplay(bool apMode, bool force = false) {
   st.emergency112Count = ms.emergency112;
   st.emergencyBanner = (ms.emergency112 > 0);
   st.lastEvent = (ms.lastPublicMsg[0] != '\0') ? ms.lastPublicMsg : ms.lastEvent;
+}
+#endif
+
+static void refreshGatewayDisplay(bool apMode, bool force = false) {
+#if defined(UM_FEATURE_DISPLAY)
+  static char wijkShort[9] = {0};
+  String ip;
+  UMDisplayState st = {};
+  fillDisplayState(st, apMode, ip, wijkShort);
   statusDisplay.render(st, force);
 #else
   (void)apMode;
@@ -200,6 +208,20 @@ void setup() {
   webConfig.setClientDirectory(&gateway.mesh().clientDirectory());
   webConfig.setClusterDirectory(&gateway.mesh().clusterDirectory());
   webConfig.setDiscoverHandler(handleGatewayDiscover);
+  webConfig.setPageHandlers(
+      [](const uint8_t wijkMac[6]) { return gateway.mesh().requestWijkPage(wijkMac); },
+      [](const uint8_t wijkMac[6], uint32_t* ageMs) { return gateway.mesh().wijkPage(wijkMac, ageMs); });
+  webConfig.setAdminHandler(
+      [](const uint8_t wijkMac[6], uint8_t op) { return (int)gateway.mesh().sendWijkAdmin(wijkMac, op); });
+#if defined(UM_BOARD_SENSECAP_D1L)
+  webConfig.setScreenshotHandler([](Print& out) {
+    char wijkShort[9] = {0};
+    String ip;
+    UMDisplayState st = {};
+    fillDisplayState(st, false, ip, wijkShort);
+    return statusDisplay.screenshot(st, out);
+  });
+#endif
   gateway.onV2Message(onGatewayV2Rx);
 
   bool setupAp = webConfig.checkBootButtonTrigger();

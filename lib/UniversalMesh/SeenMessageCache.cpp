@@ -33,10 +33,10 @@ bool SeenMessageCache::macMatches(const uint8_t a[6], const uint8_t b[6]) {
 }
 
 bool SeenMessageCache::isSeen(uint32_t messageId, uint8_t payloadType,
-                              const uint8_t srcMac[6], uint32_t nowMs) const {
+                              const uint8_t srcMac[6], uint32_t nowMs, uint16_t bootCount) const {
   for (size_t i = 0; i < CAPACITY; i++) {
     const Entry& e = _entries[i];
-    if (e.valid && e.messageId == messageId &&
+    if (e.valid && e.messageId == messageId && e.bootCount == bootCount &&
         e.payloadType == payloadType && macMatches(e.srcMac, srcMac)) {
       if (!isExpired(e, nowMs)) {
         return true;
@@ -47,10 +47,11 @@ bool SeenMessageCache::isSeen(uint32_t messageId, uint8_t payloadType,
 }
 
 void SeenMessageCache::markSeen(uint32_t messageId, uint8_t payloadType,
-                                const uint8_t srcMac[6], uint32_t nowMs) {
+                                const uint8_t srcMac[6], uint32_t nowMs, uint16_t bootCount) {
   for (size_t i = 0; i < CAPACITY; i++) {
     if (_entries[i].valid &&
         _entries[i].messageId == messageId &&
+        _entries[i].bootCount == bootCount &&
         _entries[i].payloadType == payloadType &&
         macMatches(_entries[i].srcMac, srcMac)) {
       _entries[i].timestampMs = nowMs;
@@ -59,6 +60,7 @@ void SeenMessageCache::markSeen(uint32_t messageId, uint8_t payloadType,
   }
 
   _entries[_writeIdx].messageId   = messageId;
+  _entries[_writeIdx].bootCount   = bootCount;
   _entries[_writeIdx].payloadType = payloadType;
   _entries[_writeIdx].timestampMs = nowMs;
   if (srcMac) {
@@ -75,11 +77,11 @@ void SeenMessageCache::markSeen(uint32_t messageId, uint8_t payloadType,
 }
 
 bool SeenMessageCache::checkAndMark(uint32_t messageId, uint8_t payloadType,
-                                    const uint8_t srcMac[6], uint32_t nowMs) {
-  if (isSeen(messageId, payloadType, srcMac, nowMs)) {
+                                    const uint8_t srcMac[6], uint32_t nowMs, uint16_t bootCount) {
+  if (isSeen(messageId, payloadType, srcMac, nowMs, bootCount)) {
     return true;
   }
-  markSeen(messageId, payloadType, srcMac, nowMs);
+  markSeen(messageId, payloadType, srcMac, nowMs, bootCount);
   return false;
 }
 

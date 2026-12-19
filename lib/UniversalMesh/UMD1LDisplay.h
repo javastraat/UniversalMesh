@@ -53,12 +53,17 @@ class UMD1LDisplay {
     void setPower(bool on);
     bool isOn() const { return _on; }
 
+    // Draws the current page for this state (also with the screen off) and writes it to out as a
+    // 480x480 24-bit BMP; the panel itself is not touched. False before the first page (boot screen).
+    bool screenshot(const UMDisplayState& state, Print& out);
+
   private:
     enum Page : uint8_t { PAGE_STATUS = 0, PAGE_WIJKS, PAGE_CHAT, PAGE_SETTINGS, PAGE_COUNT };
     enum Edit : uint8_t { EDIT_NONE = 0, EDIT_CHAT, EDIT_NAME, EDIT_LAT, EDIT_LON, EDIT_WIFIPASS,
                           EDIT_MQTTHOST, EDIT_MQTTPORT, EDIT_MQTTUSER, EDIT_MQTTPASS };
     enum Sub : uint8_t { SUB_NONE = 0, SUB_WIJK, SUB_WIFI, SUB_MESH, SUB_MQTT, SUB_INFO };            // Settings sub pages
-    enum Confirm : uint8_t { CONFIRM_NONE = 0, CONFIRM_112, CONFIRM_RESTART, CONFIRM_SETUPAP };
+    enum Confirm : uint8_t { CONFIRM_NONE = 0, CONFIRM_112, CONFIRM_RESTART, CONFIRM_SETUPAP, CONFIRM_RPT_REBOOT,
+                             CONFIRM_RPT_DFU };
 
     struct Target {
       uint8_t wijk[6];
@@ -122,6 +127,10 @@ class UMD1LDisplay {
     bool     _pickerOpen;
     bool     _wijkOpen;           // Wijks page: the detail of _wijkSel instead of the list
     uint8_t  _wijkSel[6];
+    bool     _wijkPageView;       // the detail shows that Wijk's status page (asked over LoRa)
+    uint32_t _pageAskMs;          // when the page was asked (0 = not asked)
+    uint32_t _pageSeenVer;        // UniversalMesh::pageVersion() at the last frame
+    uint8_t  _adminOp;            // admin command sent to the open Wijk (UM_ADMIN_OP_*), 0 = a page was asked
     Target   _target;
     Confirm  _confirm;
     char     _notice[32];         // "Sent", "Saved", ... for a moment
@@ -197,6 +206,7 @@ class UMD1LDisplay {
     void editorTap(int x, int y);
     void settingsTick();
     void doConfirmed(Confirm c);
+    void sendRepeaterAdmin(uint8_t op);   // after the confirm screen: reboot / DFU to the open Wijk
 };
 
 #endif

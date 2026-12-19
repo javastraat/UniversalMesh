@@ -1,4 +1,5 @@
 #include "UniversalMesh.h"
+#include <time.h>
 #if defined(ARDUINO)
 #include <math.h>
 
@@ -32,7 +33,12 @@ UniversalMesh::UniversalMesh()
     _bootCount(1),
     _msgSeq(0),
     _relayWindowStartMs(0),
-    _relayCountInWindow(0)
+    _relayCountInWindow(0),
+    _pageVersion(0),
+    _lastPageAnswerMs(0),
+    _adminKey{},
+    _hasAdminKey(false),
+    _lastAdminCounter(0)
 #if defined(ESP32)
     , _rxQueue(nullptr)
 #endif
@@ -52,6 +58,7 @@ UniversalMesh::UniversalMesh()
   memset(_coordinatorMac, 0, sizeof(_coordinatorMac));
   memset(&_stats, 0, sizeof(_stats));
   memset(_channels, 0, sizeof(_channels));
+  memset(_pages, 0, sizeof(_pages));
   snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "Booted");
 
   // Slot 0 = Public Channel "1", Slot 1 = Emergency Channel "112"
@@ -184,6 +191,10 @@ void UniversalMesh::configureFromConfig(const UMNodeConfig& cfg) {
   memset(_channels, 0, sizeof(_channels));
   _channels[0] = UMCrypto::createPublic1Channel();
   _channels[1] = UMCrypto::createEmergency112Channel();
+
+  _hasAdminKey = cfg.adminKey[0] != '\0';
+  if (_hasAdminKey) umAdminKey(cfg.adminKey, _adminKey);
+  else memset(_adminKey, 0, sizeof(_adminKey));
 
   const char* customBaseKey = cfg.networkKey[0] ? cfg.networkKey : UM_LOWSECC_BASE_KEY;
   for (int i = 2; i < UM_MAX_CHANNELS; i++) {
@@ -385,7 +396,7 @@ bool UniversalMesh::sendV2Dial(const char* channelId,
     return false;
   }
 
-  _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, millis());
+  _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, millis(), pkt.bootCount);
 
   bool isControlPayload = (payloadType == UM_PAYLOAD_WIJK_DISCOVERY_REQ ||
                            payloadType == UM_PAYLOAD_WIJK_DISCOVERY_RESP ||
@@ -393,7 +404,10 @@ bool UniversalMesh::sendV2Dial(const char* channelId,
                            payloadType == UM_PAYLOAD_CLIENT_REG_ACK ||
                            payloadType == UM_PAYLOAD_LOCAL_WIJK_SCAN ||
                            payloadType == UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE ||
-                           payloadType == UM_PAYLOAD_CLUSTER_SYNC);
+                           payloadType == UM_PAYLOAD_CLUSTER_SYNC ||
+                           payloadType == UM_PAYLOAD_WIJK_PAGE_REQ ||
+                           payloadType == UM_PAYLOAD_WIJK_PAGE_RESP ||
+                           payloadType == UM_PAYLOAD_WIJK_ADMIN);
   if (isPublic1 && !isControlPayload) {
     recordPublicChannelMessage("LOCAL", payload, len);
   }
@@ -483,7 +497,7 @@ bool UniversalMesh::sendV2ToCoordinator(uint8_t appId, const uint8_t* payload, s
     return false;
   }
 
-  _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, millis());
+  _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, millis(), pkt.bootCount);
   size_t wireLen = umPacketV2WireSize(&pkt);
 
   bool espNowOk = false;
@@ -722,7 +736,7 @@ void UniversalMesh::shareKnownWijksWithLocalClient(const uint8_t clientMac[6]) {
 
     if (UMCrypto::encryptPacketPayload(_channels[0], &respPkt,
                                        reinterpret_cast<const uint8_t*>(&b), sizeof(b))) {
-      _seenCache.markSeen(respPkt.messageId, respPkt.payloadType, respPkt.srcMac, millis());
+      _seenCache.markSeen(respPkt.messageId, respPkt.payloadType, respPkt.srcMac, millis(), respPkt.bootCount);
       _txQueue.push(respPkt, millis(), false, false);
     }
   }
@@ -823,7 +837,7 @@ bool UniversalMesh::sendWijkBeacon(uint8_t payloadType) {
                                         reinterpret_cast<const uint8_t*>(&ext), wirePayloadLen)) {
       return false;
     }
-    _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, millis());
+    _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, millis(), pkt.bootCount);
     return _loraTask.submitLocalPacket(pkt, true);
   }
 #endif
@@ -902,7 +916,7 @@ bool UniversalMesh::sendClusterBeacon() {
                                       reinterpret_cast<const uint8_t*>(&cb), wireLen)) {
     return false;
   }
-  _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, millis());
+  _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, millis(), pkt.bootCount);
   return _txQueue.push(pkt, millis(), false, false);
 }
 
@@ -1024,6 +1038,122 @@ void UniversalMesh::handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uin
     // Share newly updated remote Wijk routes with local clients on ESP-NOW
     shareKnownWijksWithLocalClient(_broadcastMac);
   }
+}
+
+// ============================================================================
+// WIJK STATUS PAGE (UM_PAYLOAD_WIJK_PAGE_REQ / _RESP, Public channel, routed like WTW traffic)
+// ============================================================================
+
+bool UniversalMesh::requestWijkPage(const uint8_t wijkMac[6]) {
+  if (!wijkMac || umMacIsZero(wijkMac) || umMacIsBroadcast(wijkMac) || umMacEqual(wijkMac, _myMac)) return false;
+  const uint8_t page = 0;
+  return sendV2Dial(UM_CHANNEL_1_NAME, wijkMac, _broadcastMac, UM_PAYLOAD_WIJK_PAGE_REQ, 0x00, &page, 1, false, 4);
+}
+
+UniversalMesh::AdminSendResult UniversalMesh::sendWijkAdmin(const uint8_t wijkMac[6], uint8_t op) {
+  if (!wijkMac || umMacIsZero(wijkMac) || umMacIsBroadcast(wijkMac) || umMacEqual(wijkMac, _myMac)) return ADMIN_BAD_TARGET;
+  if (op != UM_ADMIN_OP_REBOOT && op != UM_ADMIN_OP_DFU_BLE) return ADMIN_BAD_TARGET;
+  if (!_hasAdminKey) return ADMIN_NO_KEY;
+  time_t now = time(nullptr);
+  if (now < (time_t)UM_ADMIN_MIN_TIME) return ADMIN_NO_TIME;   // the counter is our clock: wait for NTP
+  uint32_t counter = (uint32_t)now;
+  if (counter <= _lastAdminCounter) counter = _lastAdminCounter + 1;   // two commands in one second
+  _lastAdminCounter = counter;
+  UMAdminPayload p;
+  umAdminSign(_adminKey, op, counter, wijkMac, p);
+  bool ok = sendV2Dial(UM_CHANNEL_1_NAME, wijkMac, _broadcastMac, UM_PAYLOAD_WIJK_ADMIN, 0x00,
+                       reinterpret_cast<const uint8_t*>(&p), sizeof(p), false, 4);
+  char w[9];
+  umMacToShortString(wijkMac, w);
+  UM_DEBUG_PRINTF("[ADMIN] %s to Wijk %s: %s\n", umAdminOpName(op), w, ok ? "sent" : "send failed");
+  return ok ? ADMIN_SENT : ADMIN_SEND_FAILED;
+}
+
+const char* UniversalMesh::wijkPage(const uint8_t wijkMac[6], uint32_t* ageMs) const {
+  for (int i = 0; i < UM_PAGE_CACHE; i++) {
+    if (_pages[i].valid && umMacEqual(_pages[i].wijkMac, wijkMac)) {
+      if (ageMs) *ageMs = millis() - _pages[i].receivedMs;
+      return _pages[i].text;
+    }
+  }
+  return nullptr;
+}
+
+size_t UniversalMesh::buildOwnPage(char* out, size_t max) const {
+  uint32_t up = millis() / 1000UL;
+  size_t wijks = 0, repeaters = 0;
+  _wijkDir.countByRole(&wijks, &repeaters);
+  int n = snprintf(out, max, "%s\n%s, up %lud %02lu:%02lu\nclients %u, Wijks %u, repeaters %u\nmesh rx %lu tx %lu\n",
+                   _nodeName, _role == MESH_WTW_GATEWAY ? "WTW gateway" : "Coordinator",
+                   (unsigned long)(up / 86400UL), (unsigned long)(up / 3600UL % 24UL), (unsigned long)(up / 60UL % 60UL),
+                   (unsigned)_clientDir.count(), (unsigned)wijks, (unsigned)repeaters,
+                   (unsigned long)_stats.rxPackets, (unsigned long)_stats.txPackets);
+#if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
+  if (_loraActive && n > 0 && (size_t)n < max) {
+    const WTWRouter::Stats& rs = const_cast<WTWRouter&>(_wtwRouter).stats();
+    const DutyCycleTracker& d = const_cast<WTWRouter&>(_wtwRouter).dutyCycle();
+    uint32_t budget = d.getHourlyBudgetMs();
+    unsigned dutyPct = budget ? (unsigned)(d.usedMsInWindow(millis()) * 100UL / budget) : 0;
+    n += snprintf(out + n, max - n, "LoRa rx %lu tx %lu relayed %lu\nduty %u%%\nduty-drop %lu\n",
+                  (unsigned long)_loraTask.rxCount(), (unsigned long)_loraTask.txCount(),
+                  (unsigned long)rs.relayedLoRa, dutyPct, (unsigned long)rs.droppedDutyCycle);
+  }
+#endif
+  // boot count, free heap and firmware (the D1L shows them as tiles; older D1Ls skip the line)
+  if (n > 0 && (size_t)n < max) {
+#if defined(ESP32)
+    n += snprintf(out + n, max - n, "boot %u heap %luk v%s\n", (unsigned)_bootCount,
+                  (unsigned long)(ESP.getFreeHeap() / 1024UL), UM_VERSION);
+#else
+    n += snprintf(out + n, max - n, "boot %u v%s\n", (unsigned)_bootCount, UM_VERSION);
+#endif
+  }
+  if (n < 0) return 0;
+  return (size_t)n < max ? (size_t)n : max - 1;
+}
+
+void UniversalMesh::handleWijkPagePacket(const MeshPacketV2* pkt, const uint8_t* payload, size_t len) {
+  // Only pages and requests addressed to this Wijk; Coordinators / Gateways see all traffic go by
+  if (!pkt || _role == MESH_NODE || !umMacEqual(pkt->targetWijkMac, _myMac)) return;
+  if (umMacIsZero(pkt->originWijkMac) || umMacEqual(pkt->originWijkMac, _myMac)) return;
+
+  if (pkt->payloadType == UM_PAYLOAD_WIJK_PAGE_REQ) {
+    uint32_t now = millis();
+    if (_lastPageAnswerMs && now - _lastPageAnswerMs < 10000UL) return;   // at most one page per 10 s (air time)
+    _lastPageAnswerMs = now;
+    char page[UM_MAX_PAYLOAD_SIZE + 1];
+    size_t n = buildOwnPage(page, sizeof(page));
+    if (n > UM_MAX_PAYLOAD_SIZE) n = UM_MAX_PAYLOAD_SIZE;
+    sendV2Dial(UM_CHANNEL_1_NAME, pkt->originWijkMac, _broadcastMac, UM_PAYLOAD_WIJK_PAGE_RESP, 0x00,
+               reinterpret_cast<const uint8_t*>(page), n, false, 4);
+    return;
+  }
+
+  // An answer: keep it per Wijk (replace that Wijk's old page, else the oldest entry)
+  int slot = -1;
+  for (int i = 0; i < UM_PAGE_CACHE && slot < 0; i++)
+    if (_pages[i].valid && umMacEqual(_pages[i].wijkMac, pkt->originWijkMac)) slot = i;
+  if (slot < 0) {
+    slot = 0;
+    for (int i = 0; i < UM_PAGE_CACHE; i++) {
+      if (!_pages[i].valid) { slot = i; break; }
+      if (_pages[i].receivedMs < _pages[slot].receivedMs) slot = i;
+    }
+  }
+  UMPageEntry& e = _pages[slot];
+  umMacCopy(e.wijkMac, pkt->originWijkMac);
+  e.receivedMs = millis();
+  e.valid = true;
+  size_t n = len > UM_MAX_PAYLOAD_SIZE ? UM_MAX_PAYLOAD_SIZE : len;
+  for (size_t i = 0; i < n; i++) {
+    char ch = (char)payload[i];
+    e.text[i] = (ch == '\n' || (ch >= 0x20 && ch < 0x7F)) ? ch : '?';   // plain text only
+  }
+  e.text[n] = '\0';
+  _pageVersion++;
+  char w[9];
+  umMacToShortString(pkt->originWijkMac, w);
+  UM_DEBUG_PRINTF("[PAGE] page from Wijk %s (%u bytes)\n", w, (unsigned)n);
 }
 
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
@@ -1308,7 +1438,7 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
   }
 
   uint32_t nowMs = millis();
-  if (_seenCache.checkAndMark(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs)) {
+  if (_seenCache.checkAndMark(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs, pkt.bootCount)) {
     return;
   }
 
@@ -1322,7 +1452,10 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
                     pkt.payloadType == UM_PAYLOAD_CLIENT_REG_ACK ||
                     pkt.payloadType == UM_PAYLOAD_LOCAL_WIJK_SCAN ||
                     pkt.payloadType == UM_PAYLOAD_LOCAL_WIJK_ANNOUNCE ||
-                    pkt.payloadType == UM_PAYLOAD_CLUSTER_SYNC);
+                    pkt.payloadType == UM_PAYLOAD_CLUSTER_SYNC ||
+                    pkt.payloadType == UM_PAYLOAD_WIJK_PAGE_REQ ||
+                    pkt.payloadType == UM_PAYLOAD_WIJK_PAGE_RESP ||
+                    pkt.payloadType == UM_PAYLOAD_WIJK_ADMIN);
 
   // Track active local clients automatically on Coordinator / Gateway (never add neighbor Wijk gateways or cluster peers)
   if ((_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY) &&
@@ -1386,6 +1519,10 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
         handleLocalWijkAnnounce(&pkt, plain, plainLen, rssi);
       } else if (pkt.payloadType == UM_PAYLOAD_CLUSTER_SYNC) {
         handleClusterSync(&pkt, plain, plainLen, rssi);
+      } else if (pkt.payloadType == UM_PAYLOAD_WIJK_PAGE_REQ || pkt.payloadType == UM_PAYLOAD_WIJK_PAGE_RESP) {
+        handleWijkPagePacket(&pkt, plain, plainLen);
+      } else if (pkt.payloadType == UM_PAYLOAD_WIJK_ADMIN) {
+        // Admin commands are for repeaters; a gateway takes none and never shows them in the chat
       } else {
         if (isPublic1) {
           char fromLbl[28];
@@ -1401,7 +1538,11 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
 
   // Forward to WTW LoRa Gateway if active (WTWRouter filters local-only vs remote prefix vs 112 & HAM rules!)
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
-  if (_loraActive && _loraWtwEnabled && (_role == MESH_WTW_GATEWAY) && !isControl) {
+  bool isClusterWtwControl = fromClusterPeer &&
+                             (pkt.payloadType == UM_PAYLOAD_WIJK_PAGE_REQ ||
+                              pkt.payloadType == UM_PAYLOAD_WIJK_PAGE_RESP ||
+                              pkt.payloadType == UM_PAYLOAD_WIJK_ADMIN);
+  if (_loraActive && _loraWtwEnabled && (_role == MESH_WTW_GATEWAY) && (!isControl || isClusterWtwControl)) {
     if (_loraTask.submitLocalPacket(pkt, isEmergency) && fromClusterPeer) {
       _stats.clusterBridged++;
     }
@@ -1464,14 +1605,21 @@ void UniversalMesh::update() {
 
     PriorityPacketQueue::Item rxItem;
     while (_loraTask.pollMeshInjection(&rxItem)) {
-      _seenCache.markSeen(rxItem.packet.messageId, rxItem.packet.payloadType, rxItem.packet.srcMac, millis());
+      _seenCache.markSeen(rxItem.packet.messageId, rxItem.packet.payloadType, rxItem.packet.srcMac, millis(), rxItem.packet.bootCount);
       _stats.rxPackets++;
       if (umHasFlag(&rxItem.packet, UM_FLAG_PRIORITY_EMERGENCY)) {
         _stats.emergency112++;
       }
 
-      // Inject LoRa-bridged packets into local ESP-NOW mesh (skip REQ beacons; REQ handler shares RESP locally)
-      if (rxItem.packet.payloadType != UM_PAYLOAD_WIJK_DISCOVERY_REQ) {
+      // Inject LoRa-bridged packets into local ESP-NOW mesh (skip REQ beacons; REQ handler shares RESP locally;
+      // Wijk status pages & admin frames stay off ESP-NOW unless addressed to a co-located cluster peer)
+      bool isPage = rxItem.packet.payloadType == UM_PAYLOAD_WIJK_PAGE_REQ ||
+                    rxItem.packet.payloadType == UM_PAYLOAD_WIJK_PAGE_RESP;
+      bool isAdmin = rxItem.packet.payloadType == UM_PAYLOAD_WIJK_ADMIN;
+      bool forClusterPeer = _clusterMode && !umMacIsZero(rxItem.packet.targetWijkMac) &&
+                            !umMacIsBroadcast(rxItem.packet.targetWijkMac) &&
+                            (_clusterDir.find(rxItem.packet.targetWijkMac) != nullptr);
+      if (rxItem.packet.payloadType != UM_PAYLOAD_WIJK_DISCOVERY_REQ && ((!isPage && !isAdmin) || forClusterPeer)) {
         size_t wireLen = umPacketV2WireSize(&rxItem.packet);
         if (_espNow.sendPacket(reinterpret_cast<const uint8_t*>(&rxItem.packet), wireLen, _broadcastMac)) {
           _stats.forwardedMesh++;
@@ -1491,6 +1639,11 @@ void UniversalMesh::update() {
             rxItem.packet.payloadType == UM_PAYLOAD_WIJK_DISCOVERY_RESP) {
           handleWijkDiscoveryPacket(&rxItem.packet, plain, plainLen, _stats.lastLoRaRssi);
           snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "LoRa Disc %s", origShort);
+        } else if (isPage) {
+          handleWijkPagePacket(&rxItem.packet, plain, plainLen);   // never into the public chat log
+          snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "LoRa Page %s", origShort);
+        } else if (isAdmin) {
+          // For a repeater, not for us: never into the chat log
         } else {
           snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "LoRa %s %ddBm",
                    origShort, (int)_stats.lastLoRaRssi);

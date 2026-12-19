@@ -52,7 +52,9 @@ bool UniversalMeshCoordinator::begin(uint8_t channel, const char* mqttBroker, ui
     _mqttUser = mqttUser ? mqttUser : "";
     _mqttPass = mqttPass ? mqttPass : "";
 
-    _wifiClient.setTimeout(2);
+#if defined(ESP32)
+    _wifiClient.setConnectionTimeout(2000);
+#endif
     _mqtt.setServer(_brokerIp.c_str(), _brokerPort);
     _mqtt.setBufferSize(256);
     _mqtt.setSocketTimeout(2);
@@ -87,7 +89,9 @@ bool UniversalMeshCoordinator::beginGateway(const UMNodeConfig& cfg,
     _clientId = clientId ? clientId : "UM-WTW-Gateway";
     _mqttUser = mqttUser ? mqttUser : "";
     _mqttPass = mqttPass ? mqttPass : "";
-    _wifiClient.setTimeout(2);
+#if defined(ESP32)
+    _wifiClient.setConnectionTimeout(2000);
+#endif
     _mqtt.setServer(_brokerIp.c_str(), _brokerPort);
     _mqtt.setBufferSize(256);
     _mqtt.setSocketTimeout(2);
@@ -231,7 +235,9 @@ bool UniversalMeshCoordinator::publishToChannelEndpoint(int slot, const char* ma
     }
 
     WiFiClient tmpClient;
-    tmpClient.setTimeout(2);
+#if defined(ESP32)
+    tmpClient.setConnectionTimeout(2000);
+#endif
     PubSubClient tmpMqtt(tmpClient);
     tmpMqtt.setServer(host.c_str(), port);
     tmpMqtt.setBufferSize(256);

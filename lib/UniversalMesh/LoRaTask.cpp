@@ -154,19 +154,25 @@ void LoRaTaskRunner::taskLoop() {
 
     PriorityPacketQueue::Item txItem;
     bool hasTx = false;
-    UMNodeConfig cfgCopy;
+    uint8_t loraBand = 0;
+    char callsign[16] = {0};
 
     if (xSemaphoreTake(_mutex, pdMS_TO_TICKS(10)) == pdTRUE) {
       hasTx = _router->loraTxQueue().pop(&txItem);
-      cfgCopy = _router->config();
+      if (hasTx) {
+        const UMNodeConfig& cfg = _router->config();
+        loraBand = cfg.loraBand;
+        strncpy(callsign, cfg.callsign, sizeof(callsign) - 1);
+        callsign[sizeof(callsign) - 1] = '\0';
+      }
       xSemaphoreGive(_mutex);
     }
 
     if (hasTx) {
       size_t txLen = 0;
-      if (cfgCopy.loraBand == 1) {
+      if (loraBand == 1) {
         // 433 MHz HAM_MODE: wrap with Callsign header
-        txLen = umEncodeHamFrame(cfgCopy.callsign, &txItem.packet, txFrame, sizeof(txFrame));
+        txLen = umEncodeHamFrame(callsign, &txItem.packet, txFrame, sizeof(txFrame));
       } else {
         txLen = umPacketV2WireSize(&txItem.packet);
         if (txLen <= sizeof(txFrame)) {

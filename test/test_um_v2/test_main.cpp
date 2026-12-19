@@ -1071,12 +1071,14 @@ static bool test_cluster_directory_and_cross_band_bridging() {
   c.clusterMode = false;
   strcpy(c.clusterName, "wijk-hub");
   c.loraWtwEnabled = false;
+  c.standaloneCoordinator = true;
   ASSERT_TRUE(cfgStore.save(c));
   UMConfig reloaded;
   ASSERT_TRUE(reloaded.load());
   ASSERT_TRUE(!reloaded.data().clusterMode);
   ASSERT_EQ(strcmp(reloaded.data().clusterName, "wijk-hub"), 0);
   ASSERT_TRUE(!reloaded.data().loraWtwEnabled);
+  ASSERT_TRUE(reloaded.data().standaloneCoordinator);
   ASSERT_TRUE(reloaded.reset());
   return true;
 }

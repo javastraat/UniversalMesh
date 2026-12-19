@@ -370,7 +370,8 @@ String UMWebConfig::buildHtmlHead(const char* title, bool configTabActive) {
   const UMNodeConfig& cfg = _config->data();
   uint8_t effRole = _runtimeRoleSet ? _runtimeRole : cfg.role;
   const char* roleLabel = (effRole == 3) ? "WTW Repeater (No MQTT)"
-                        : ((effRole == 2) ? "WTW Gateway" : ((effRole == 1) ? "Coordinator" : "Client/Node"));
+                        : ((effRole == 2) ? (cfg.standaloneCoordinator ? "WTW Gateway (No MQTT)" : "WTW Gateway")
+                        : ((effRole == 1) ? (cfg.standaloneCoordinator ? "Coordinator (No MQTT)" : "Coordinator") : "Client/Node"));
   const char* bandLabel = (cfg.loraBand == 1) ? "433 MHz HAM" : ((cfg.loraBand == 2) ? "868 MHz ISM" : "ESP-NOW");
   char macStr[18];
   umMacToString(_localMac, macStr);
@@ -521,7 +522,7 @@ String UMWebConfig::buildStatusHtml() {
             "?('<b>Client MAC:</b> <span class=\"mono\">'+esc(d.myMac)+'</span> | <b>Home Wijk:</b> '+(d.registered?('<span class=\"mono\">'+esc(d.homeWijkMac)+'</span> ('+esc(d.homeWijkName||'')+')'):'<span style=\"color:#f0883e\">Registering...</span>'))"
             ":((d.role===3)?('<b>Repeater MAC:</b> <span class=\"mono\">'+esc(d.myMac)+'</span> | <span style=\"color:#f0883e\">Repeater-only (No MQTT configured)</span>'):('<b>Wijk ID (MAC):</b> <span class=\"mono\">'+esc(d.myMac)+'</span> | <b>Clients:</b> '+d.activeClientCount+'/25'));"
             "document.getElementById('statbox').innerHTML=idLine+'<br>'"
-            "+'<b>WiFi:</b> '+(d.wifiConnected?esc(d.ip):'OFF')+' (Ch '+d.wifiChannel+') | <b>MQTT:</b> '+(d.mqttConnected?'OK':'OFF')+' | <b>Cluster:</b> '+(d.clusterMode?('ON ('+esc(d.clusterName)+', '+((d.clusterPeers||[]).length)+' peers)'):'OFF')+'<br>'"
+            "+'<b>WiFi:</b> '+(d.wifiConnected?esc(d.ip):'OFF')+' (Ch '+d.wifiChannel+') | <b>MQTT:</b> '+(d.standaloneCoordinator?'Off (Standalone)':(d.mqttConnected?'OK':'OFF'))+' | <b>Cluster:</b> '+(d.clusterMode?('ON ('+esc(d.clusterName)+', '+((d.clusterPeers||[]).length)+' peers)'):'OFF')+'<br>'"
             "+'<b>Mesh:</b> TX '+d.tx+' | RX '+d.rx+' | Fwd Mesh '+d.fwdMesh+' | Fwd MQTT '+d.fwdMqtt+' | Cluster '+d.clusterBridged+' | 112: '+d.emergency112+'<br>'"
             "+'<b>LoRa:</b> '+(d.loraWtwEnabled?('TX '+d.loraTx+' | RX '+d.loraRx+' | Fwd '+d.fwdLoRa+' | RSSI '+d.lastLoRaRssi+' dBm'+(d.lastLoRaCallsign?(' ('+esc(d.lastLoRaCallsign)+')'):'')):'Disabled (Local Coordinator fallback)')+'<br>'"
             "+'<b>Last Event:</b> '+esc(d.lastEvent)+' &nbsp;<a href=\"/status\" style=\"color:#58a6ff\">[JSON]</a>'"
@@ -733,6 +734,9 @@ String UMWebConfig::buildConfigHtml(const char* statusMsg) {
   html += F("<label>Wi-Fi Password (blank = keep)<input type='password' name='wifiPass' maxlength='64' value=''></label>");
   html += F("</div>");
   if (cfg.role != 0) {
+    html += F("<label class='chk'><input type='checkbox' name='standaloneCoord' value='1'");
+    if (cfg.standaloneCoordinator) html += " checked";
+    html += F("> Standalone Coordinator (No MQTT &mdash; skip MQTT and still accept local clients, chat &amp; hotspots)</label>");
     html += F("<div class='grid2'>");
     html += "<label>MQTT Broker Host/IP<input type='text' name='mqttBroker' maxlength='63' placeholder='e.g. 192.168.1.10' value='" + htmlEscape(cfg.mqttBroker) + "'></label>";
     html += "<label>MQTT Port<input type='number' name='mqttPort' min='1' max='65535' value='" + String(cfg.mqttPort) + "'></label>";
@@ -841,6 +845,7 @@ void UMWebConfig::handleStatusJson() {
   json += "\"clusterMode\":" + String(cfg.clusterMode ? "true" : "false") + ",";
   json += "\"clusterName\":\"" + jsonEscape(cfg.clusterName) + "\",";
   json += "\"loraWtwEnabled\":" + String(cfg.loraWtwEnabled ? "true" : "false") + ",";
+  json += "\"standaloneCoordinator\":" + String(cfg.standaloneCoordinator ? "true" : "false") + ",";
   json += "\"hasNetworkKey\":" + String(cfg.networkKey[0] ? "true" : "false") + ",";
   json += "\"lockStatusPage\":" + String(cfg.lockStatusPage ? "true" : "false") + ",";
   json += "\"wifiConnected\":" + String(st.wifiConnected ? "true" : "false") + ",";
@@ -1195,6 +1200,7 @@ void UMWebConfig::handleSave() {
     if (next.loraBand != 0) {
       next.loraWtwEnabled = _server.hasArg("loraWtwEnabled");
     }
+    next.standaloneCoordinator = _server.hasArg("standaloneCoord");
   }
 
   // Save 5-channel slots

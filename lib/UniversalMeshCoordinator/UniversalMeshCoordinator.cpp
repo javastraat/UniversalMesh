@@ -10,6 +10,8 @@ UniversalMeshCoordinator::UniversalMeshCoordinator()
     _forwardedMqtt(0),
     _brokerPort(1883),
     _lastMqttReconnect(0),
+    _mqttBackoffMs(5000UL),
+    _mqttFirstAttemptDone(false),
     _v2Observer(nullptr) {
   _instance = this;
   UMConfig::loadDefaults(_cfg);
@@ -39,7 +41,10 @@ void UniversalMeshCoordinator::configureFromConfig(const UMNodeConfig& cfg) {
 
 bool UniversalMeshCoordinator::begin(uint8_t channel, const char* mqttBroker, uint16_t mqttPort,
                                      const char* clientId, const char* mqttUser, const char* mqttPass) {
-  _mqttEnabled = (mqttBroker != nullptr && mqttBroker[0] != '\0');
+  _mqttEnabled = (!_cfg.standaloneCoordinator) && (mqttBroker != nullptr && mqttBroker[0] != '\0');
+  if (_cfg.standaloneCoordinator) {
+    snprintf(_lastMqttStatus, sizeof(_lastMqttStatus), "Off (No MQTT)");
+  }
   if (_mqttEnabled) {
     _brokerIp = mqttBroker;
     _brokerPort = mqttPort;
@@ -47,8 +52,12 @@ bool UniversalMeshCoordinator::begin(uint8_t channel, const char* mqttBroker, ui
     _mqttUser = mqttUser ? mqttUser : "";
     _mqttPass = mqttPass ? mqttPass : "";
 
+    _wifiClient.setTimeout(2);
     _mqtt.setServer(_brokerIp.c_str(), _brokerPort);
     _mqtt.setBufferSize(256);
+    _mqtt.setSocketTimeout(2);
+    _mqttBackoffMs = 5000UL;
+    _mqttFirstAttemptDone = false;
     configTime(0, 0, "pool.ntp.org");
   }
 
@@ -68,33 +77,43 @@ bool UniversalMeshCoordinator::beginGateway(const UMNodeConfig& cfg,
                                             const char* clientId, const char* mqttUser, const char* mqttPass) {
   _cfg = cfg;
   UMConfig::sanitize(_cfg);
-  _mqttEnabled = (mqttBroker != nullptr && mqttBroker[0] != '\0');
+  _mqttEnabled = (!_cfg.standaloneCoordinator) && (mqttBroker != nullptr && mqttBroker[0] != '\0');
+  if (_cfg.standaloneCoordinator) {
+    snprintf(_lastMqttStatus, sizeof(_lastMqttStatus), "Off (No MQTT)");
+  }
   if (_mqttEnabled) {
     _brokerIp = mqttBroker;
     _brokerPort = mqttPort;
     _clientId = clientId ? clientId : "UM-WTW-Gateway";
     _mqttUser = mqttUser ? mqttUser : "";
     _mqttPass = mqttPass ? mqttPass : "";
+    _wifiClient.setTimeout(2);
     _mqtt.setServer(_brokerIp.c_str(), _brokerPort);
     _mqtt.setBufferSize(256);
+    _mqtt.setSocketTimeout(2);
+    _mqttBackoffMs = 5000UL;
+    _mqttFirstAttemptDone = false;
     configTime(0, 0, "pool.ntp.org");
   }
 
   bool hasChannelBroker = false;
-  for (int i = 0; i < UM_MAX_CHANNELS; i++) {
-    if (_cfg.channels[i].enabled && strchr(_cfg.channels[i].mqttEndpoint, ':') != nullptr) {
-      hasChannelBroker = true;
-      break;
+  if (!_cfg.standaloneCoordinator) {
+    for (int i = 0; i < UM_MAX_CHANNELS; i++) {
+      if (_cfg.channels[i].enabled && strchr(_cfg.channels[i].mqttEndpoint, ':') != nullptr) {
+        hasChannelBroker = true;
+        break;
+      }
     }
   }
   bool hasAnyMqtt = _mqttEnabled || hasChannelBroker;
 
   // Sensors -> Wijk -> Coordinator -> Channel -> MQTT is Priority 1:
-  // A LoRa board with no MQTT configured automatically runs as a WTW Repeater (MESH_WTW_REPEATER = 3)
-  // so it relays LoRa & ESP-NOW Cluster traffic without trapping local sensor registrations.
+  // - If standaloneCoordinator == true: skip MQTT completely and run as a full Coordinator/Gateway
+  //   (chat, displays, hotspots without an MQTT broker).
+  // - Else if LoRa WTW is enabled and NO MQTT is configured: run as WTW Repeater only (role 3).
   MeshRole initialRole = MESH_COORDINATOR;
   if (_cfg.loraWtwEnabled) {
-    initialRole = hasAnyMqtt ? MESH_WTW_GATEWAY : MESH_WTW_REPEATER;
+    initialRole = (hasAnyMqtt || _cfg.standaloneCoordinator) ? MESH_WTW_GATEWAY : MESH_WTW_REPEATER;
   }
 
   if (!_mesh.begin(cfg.wifiChannel, initialRole)) {
@@ -107,9 +126,11 @@ bool UniversalMeshCoordinator::beginGateway(const UMNodeConfig& cfg,
   _mesh.onReceiveV2(meshV2CallbackWrapper);
 
   if (!_cfg.loraWtwEnabled) {
-    UM_DEBUG_PRINTLN("[GATEWAY] LoRa WTW disabled in config -> running as local ESP-NOW/MQTT Coordinator.");
+    UM_DEBUG_PRINTLN("[GATEWAY] LoRa WTW disabled in config -> running as local ESP-NOW Coordinator.");
   } else if (!_mesh.enableLoRaEx(_cfg)) {
-    UM_DEBUG_PRINTLN("[GATEWAY] WARNING: LoRaEx failed to initialize; running as local ESP-NOW/MQTT Coordinator.");
+    UM_DEBUG_PRINTLN("[GATEWAY] WARNING: LoRaEx failed to initialize; running as local ESP-NOW Coordinator.");
+  } else if (_cfg.standaloneCoordinator) {
+    UM_DEBUG_PRINTLN("[GATEWAY] Standalone Coordinator Mode (No MQTT) -> WTW Gateway Online (ESP-NOW + LoRaEx).");
   } else if (!hasAnyMqtt) {
     UM_DEBUG_PRINTLN("[GATEWAY] No MQTT broker configured -> running as WTW Repeater (relays LoRa & ESP-NOW Cluster; sensors bind to MQTT Coordinators).");
   } else {
@@ -125,8 +146,10 @@ void UniversalMeshCoordinator::update() {
 
   if (_mqttEnabled && WiFi.status() == WL_CONNECTED) {
     if (!_mqtt.connected()) {
-      if (millis() - _lastMqttReconnect > 5000) {
-        _lastMqttReconnect = millis();
+      unsigned long now = millis();
+      if (!_mqttFirstAttemptDone || (now - _lastMqttReconnect >= _mqttBackoffMs)) {
+        _lastMqttReconnect = now;
+        _mqttFirstAttemptDone = true;
         reconnectMQTT();
       }
     } else {
@@ -146,10 +169,16 @@ void UniversalMeshCoordinator::reconnectMQTT() {
 
   if (connected) {
     UM_DEBUG_PRINTLN("Connected!");
+    _mqttBackoffMs = 5000UL;
     snprintf(_lastMqttStatus, sizeof(_lastMqttStatus), "Connected");
   } else {
-    UM_DEBUG_PRINTF("Failed, rc=%d. Retrying in 5s.\n", _mqtt.state());
-    snprintf(_lastMqttStatus, sizeof(_lastMqttStatus), "Err rc=%d", _mqtt.state());
+    unsigned long nextMs = _mqttBackoffMs * 2UL;
+    if (nextMs > 300000UL) nextMs = 300000UL; // Cap exponential backoff at 5 minutes
+    _mqttBackoffMs = nextMs;
+    UM_DEBUG_PRINTF("Failed, rc=%d. Retrying in %lus (continuing as Coordinator).\n",
+                    _mqtt.state(), (unsigned long)(_mqttBackoffMs / 1000UL));
+    snprintf(_lastMqttStatus, sizeof(_lastMqttStatus), "Err rc=%d (%lus)",
+             _mqtt.state(), (unsigned long)(_mqttBackoffMs / 1000UL));
   }
 }
 
@@ -171,6 +200,7 @@ void UniversalMeshCoordinator::meshV2CallbackWrapper(const MeshPacketV2* packet,
 
 bool UniversalMeshCoordinator::publishToChannelEndpoint(int slot, const char* macStr, uint8_t appId,
                                                         const char* fallbackTopic, const char* payload) {
+  if (_cfg.standaloneCoordinator) return false;
   const char* ep = (slot >= 0 && slot < UM_MAX_CHANNELS) ? _cfg.channels[slot].mqttEndpoint : "";
   if (!ep || ep[0] == '\0') {
     if (_mqttEnabled && _mqtt.connected()) {
@@ -201,9 +231,11 @@ bool UniversalMeshCoordinator::publishToChannelEndpoint(int slot, const char* ma
     }
 
     WiFiClient tmpClient;
+    tmpClient.setTimeout(2);
     PubSubClient tmpMqtt(tmpClient);
     tmpMqtt.setServer(host.c_str(), port);
     tmpMqtt.setBufferSize(256);
+    tmpMqtt.setSocketTimeout(2);
     String cid = "UMCh-" + String(slot) + "-" + String(random(0xffff), HEX);
     bool connected = (_mqttUser.length() > 0)
       ? tmpMqtt.connect(cid.c_str(), _mqttUser.c_str(), _mqttPass.c_str())

@@ -64,6 +64,8 @@ class UniversalMeshCoordinator {
     String   _mqttPass;
 
     unsigned long _lastMqttReconnect;
+    unsigned long _mqttBackoffMs;
+    bool          _mqttFirstAttemptDone;
 
     void reconnectMQTT();
 

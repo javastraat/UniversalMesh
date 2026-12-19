@@ -45,6 +45,7 @@ void UMConfig::loadDefaults(UMNodeConfig& cfg) {
   cfg.clusterMode = (UM_DEFAULT_CLUSTER_MODE != 0);
   safeCopyStr(cfg.clusterName, sizeof(cfg.clusterName), UM_DEFAULT_CLUSTER_NAME);
   cfg.loraWtwEnabled = (UM_DEFAULT_LORA_WTW_ENABLED != 0);
+  cfg.standaloneCoordinator = (UM_DEFAULT_STANDALONE_COORD != 0);
   safeCopyStr(cfg.webUser, sizeof(cfg.webUser), UM_DEFAULT_WEB_USER);
   safeCopyStr(cfg.webPass, sizeof(cfg.webPass), UM_DEFAULT_WEB_PASS);
   cfg.networkKey[0] = '\0';
@@ -224,6 +225,7 @@ bool UMConfig::load() {
   _cfg.clusterMode          = prefs.isKey("cl_en")    ? prefs.getBool("cl_en", UM_DEFAULT_CLUSTER_MODE != 0) : (UM_DEFAULT_CLUSTER_MODE != 0);
   getStr("cl_nm", UM_DEFAULT_CLUSTER_NAME, _cfg.clusterName, sizeof(_cfg.clusterName));
   _cfg.loraWtwEnabled       = prefs.isKey("lora_en")  ? prefs.getBool("lora_en", UM_DEFAULT_LORA_WTW_ENABLED != 0) : (UM_DEFAULT_LORA_WTW_ENABLED != 0);
+  _cfg.standaloneCoordinator = prefs.isKey("no_mqtt") ? prefs.getBool("no_mqtt", UM_DEFAULT_STANDALONE_COORD != 0) : (UM_DEFAULT_STANDALONE_COORD != 0);
 
   for (int i = 0; i < UM_MAX_CHANNELS; i++) {
     char kEn[10], kId[10], kSl[10], kMq[10];
@@ -296,6 +298,7 @@ bool UMConfig::save() {
   prefs.putBool("cl_en", _cfg.clusterMode);
   prefs.putString("cl_nm", _cfg.clusterName);
   prefs.putBool("lora_en", _cfg.loraWtwEnabled);
+  prefs.putBool("no_mqtt", _cfg.standaloneCoordinator);
 
   for (int i = 0; i < UM_MAX_CHANNELS; i++) {
     char kEn[10], kId[10], kSl[10], kMq[10];

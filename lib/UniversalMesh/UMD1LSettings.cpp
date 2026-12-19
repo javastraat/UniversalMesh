@@ -238,6 +238,7 @@ void UMD1LDisplay::drawMqttPage(int y0, int y1) {
   row(y += SROW_H, SROW_H, "Port", v, false);
   row(y += SROW_H, SROW_H, "User", c.mqttUser[0] ? c.mqttUser : "-", false);
   row(y += SROW_H, SROW_H, "Password", c.mqttPass[0] ? "set" : "-", false);
+  row(y += SROW_H, SROW_H, "No-MQTT Coord", c.standaloneCoordinator ? "ON" : "OFF", false);
   gCanvas->setTextDatum(textdatum_t::top_left);
   gCanvas->setFont(&fonts::FreeSans9pt7b);
   gCanvas->setTextColor(C_SOFT);
@@ -356,6 +357,10 @@ void UMD1LDisplay::settingsTap(int x, int y) {
     if (_sub == SUB_MQTT) {
       static const Edit E[] = { EDIT_MQTTHOST, EDIT_MQTTPORT, EDIT_MQTTUSER, EDIT_MQTTPASS };
       if (r < 4) startEdit(E[r]);
+      else if (r == 4 && _config) {
+        _config->data().standaloneCoordinator = !_config->data().standaloneCoordinator;
+        saveConfig();
+      }
       return;
     }
     if (!_config || r >= MESH_ROWS) return;

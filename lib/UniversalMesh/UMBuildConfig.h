@@ -120,6 +120,11 @@
   #define UM_DEFAULT_LORA_WTW_ENABLED 1
 #endif
 
+// Opt-in standalone coordinator mode (no MQTT broker needed; skips MQTT and still accepts local clients/chat/hotspots)
+#ifndef UM_DEFAULT_STANDALONE_COORD
+  #define UM_DEFAULT_STANDALONE_COORD 0
+#endif
+
 #ifndef UM_DEFAULT_MAX_LORA_HOPS
   #define UM_DEFAULT_MAX_LORA_HOPS 3
 #endif

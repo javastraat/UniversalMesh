@@ -39,6 +39,7 @@ struct UMNodeConfig {
   bool          clusterMode;          // Enable ESP-NOW Cluster Mode (433 <-> 868 <-> MQTT bridging)
   char          clusterName[16];      // Cluster group name (default "default"); peers must match
   bool          loraWtwEnabled;       // Enable LoRa WTW radio; false = fall back to local ESP-NOW/MQTT coordinator
+  bool          standaloneCoordinator;// Skip MQTT setup and still run as full Coordinator/Gateway (chat/hotspots without MQTT)
   char          webUser[24];          // HTTP Basic Auth username (default "admin")
   char          webPass[24];          // HTTP Basic Auth password (default "admin")
   char          networkKey[33];       // Per-network secret for Custom Channels 2..4 (NVS)

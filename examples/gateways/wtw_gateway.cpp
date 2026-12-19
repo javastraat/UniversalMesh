@@ -280,9 +280,8 @@ void setup() {
 #endif
   }
 
-  if (WiFi.status() != WL_CONNECTED) {
-    mqttHost = nullptr;
-  }
+  // Keep mqttHost even if Wi-Fi is momentarily offline at boot so the gateway stays a Coordinator
+  // and reconnects with exponential backoff once Wi-Fi + MQTT broker become reachable.
 
 #if defined(UM_PLUGIN_LORA_EX)
   String clientId = "UM-WTW-" + String(random(0xffff), HEX);

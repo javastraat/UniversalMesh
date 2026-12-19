@@ -9,6 +9,7 @@
 #include "ITransport.h"
 #include "EspNowTransport.h"
 #include "SeenMessageCache.h"
+#include "EmergencyGuard.h"
 #include "UMCrypto.h"
 #include "UMAdmin.h"
 #include "PriorityPacketQueue.h"
@@ -139,6 +140,8 @@ class UniversalMesh {
     const char* clusterName() const { return _clusterName; }
     bool isLoRaWtwEnabled() const { return _loraWtwEnabled; }
     void setMqttOnline(bool online) { _mqttOnline = online; }
+    void setEmergencyRelayEnabled(bool enabled) { _relayEmergency112 = enabled; }
+    bool isEmergencyRelayEnabled() const { return _relayEmergency112; }
     float latitude() const { return _latitude; }
     float longitude() const { return _longitude; }
 
@@ -198,6 +201,7 @@ class UniversalMesh {
   private:
     EspNowTransport       _espNow;
     SeenMessageCache      _seenCache;
+    EmergencyGuard        _emergGuard;
     PriorityPacketQueue   _txQueue;
     UMCryptoChannel       _channels[UM_MAX_CHANNELS]; // 0="1", 1="112", 2..4=custom
     UMCryptoChannel       _activeChannel;
@@ -209,6 +213,7 @@ class UniversalMesh {
     char                  _clusterName[16];
     bool                  _loraWtwEnabled;
     bool                  _ham112Relay;
+    bool                  _relayEmergency112;
     bool                  _mqttOnline;
     uint8_t               _homeWijkMac[6];
     uint8_t               _preferredWijkMac[6];

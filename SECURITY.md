@@ -28,7 +28,10 @@ UniversalMesh is designed for community resilient meshes running across **2.4 GH
 ### 3. Replay, Flood & Resource Protections
 * **Verify Before State Mutation:** `UniversalMesh::handleV2Receive()` verifies a known channel hash and valid HMAC-SHA256 MIC **before** recording into `SeenMessageCache`, updating `ClientDirectory`/`WijkDirectory`, or relaying packets.
 * **Per-Sender Deduplication:** `SeenMessageCache` tracks 128 entries keyed by `(messageId, payloadType, srcMac)` with a 10-minute expiry (`UM_SEEN_CACHE_EXPIRY_MS`).
-* **Relay Rate Limiting:** Non-emergency ESP-NOW relays are capped via a per-second token bucket (`UM_RELAY_MAX_PER_SEC = 20`); `112` emergency traffic bypasses the cap.
+* **Relay Rate Limiting & `112` No-Repeat / Anti-Flood Guard (`EmergencyGuard`):**
+  * Non-emergency ESP-NOW relays are capped via a per-second token bucket (`UM_RELAY_MAX_PER_SEC = 20`).
+  * Leaf devices (`MESH_NODE` — LCD displays, sensors, clients) **never repeat `112` messages** by default (`UM_NODE_RELAY_112 = 0`), and Coordinators/Gateways inject `112` into local ESP-NOW with `ttl = 0` so displays receive each alert once without broadcast storms.
+  * `EmergencyGuard` enforces **60-second identical-content deduplication per sender** (even across fresh `messageId`s), a **10-second per-sender cooldown**, and a **6 messages/minute global cap** across both ESP-NOW (`UniversalMesh`) and LoRa (`WTWRouter`).
 * **Thread-Safe RX Queuing:** ESP-NOW Wi-Fi receive callbacks enqueue raw frames onto a bounded FreeRTOS queue (`UM_ESPNOW_RX_QUEUE_DEPTH = 24`) drained on the main loop task.
 
 ### 4. Web-UI & OTA Administration (`UMWebConfig`)

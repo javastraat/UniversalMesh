@@ -9,6 +9,7 @@ UniversalMesh::UniversalMesh()
   : _clusterMode(UM_DEFAULT_CLUSTER_MODE != 0),
     _loraWtwEnabled(UM_DEFAULT_LORA_WTW_ENABLED != 0),
     _ham112Relay(UM_DEFAULT_HAM_112_RELAY != 0),
+    _relayEmergency112(UM_NODE_RELAY_112 != 0),
     _mqttOnline(false),
     _registeredWithWijk(false),
     _initialLocalScanDone(false),
@@ -95,10 +96,12 @@ bool UniversalMesh::begin(uint8_t channel, MeshRole role) {
     strncpy(_homeWijkName, _nodeName, sizeof(_homeWijkName) - 1);
     _homeWijkName[sizeof(_homeWijkName) - 1] = '\0';
     _registeredWithWijk = true;
+    _relayEmergency112 = true;
   } else {
     umMacSetZero(_homeWijkMac);
     _homeWijkName[0] = '\0';
     _registeredWithWijk = false;
+    _relayEmergency112 = (UM_NODE_RELAY_112 != 0);
   }
 
   char macStr[18];
@@ -353,11 +356,23 @@ bool UniversalMesh::sendV2Dial(const char* channelId,
   bool wtwRoutable = false;
 
   if (is112) {
+    // Anti-flood & no-repeat guard at origin: prevents accidental double-tap / bouncing button bursts
+    if (!_emergGuard.checkAndRecord(_myMac, payload, len, millis())) {
+      UM_DEBUG_PRINTLN("[112] Suppressed duplicate/burst outgoing 112 emergency.");
+      return false;
+    }
     // 112 ALWAYS broadcasts to every Wijk and every client at highest priority
     umMacSetBroadcast(effectiveTargetWijk);
     umMacSetBroadcast(effectiveDestClient);
     flags |= UM_FLAG_PRIORITY_EMERGENCY | UM_FLAG_WTW_ROUTABLE;
     wtwRoutable = true;
+    // Cap local ESP-NOW TTL for 112 (0 on coordinators/gateways so displays receive once without bouncing;
+    // 1 on leaf nodes so the local gateway receives it once without a multi-hop ESP-NOW storm)
+    if (_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY || _role == MESH_WTW_REPEATER) {
+      ttl = 0;
+    } else if (ttl > 1) {
+      ttl = 1;
+    }
   } else {
     bool isLocalOnly = (!targetWijkMac) ||
                        umMacIsZero(targetWijkMac) ||
@@ -463,7 +478,7 @@ bool UniversalMesh::sendV2(const uint8_t destMac[6], uint8_t payloadType, uint8_
 }
 
 bool UniversalMesh::sendEmergency112(uint8_t payloadType, const uint8_t* payload, size_t len, uint8_t appId) {
-  return sendV2Dial(UM_CHANNEL_112_NAME, _broadcastMac, _broadcastMac, payloadType, appId, payload, len, false, 4);
+  return sendV2Dial(UM_CHANNEL_112_NAME, _broadcastMac, _broadcastMac, payloadType, appId, payload, len, false, 1);
 }
 
 bool UniversalMesh::sendEmergency112(const char* text, uint8_t payloadType) {
@@ -477,6 +492,10 @@ bool UniversalMesh::sendV2ToCoordinator(uint8_t appId, const uint8_t* payload, s
   uint8_t flags = UM_FLAG_ACK_REQ;
   uint8_t targetWijk[6];
   if (emergency112 || ch.isEmergency) {
+    if (!_emergGuard.checkAndRecord(_myMac, payload, len, millis())) {
+      UM_DEBUG_PRINTLN("[112] Suppressed duplicate/burst outgoing 112 emergency.");
+      return false;
+    }
     flags |= UM_FLAG_PRIORITY_EMERGENCY | UM_FLAG_WTW_ROUTABLE;
     umMacSetBroadcast(targetWijk);
   } else if (wtwRoutable) {
@@ -1472,14 +1491,11 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
 
   char srcShort[9];
   umMacToShortString(pkt.srcMac, srcShort);
-  if (isEmergency) {
-    _stats.emergency112++;
-    snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "112 %s", srcShort);
-  } else if (pkt.payloadType == UM_PAYLOAD_CLIENT_REG_REQ || pkt.payloadType == UM_PAYLOAD_CLIENT_REG_ACK) {
+  if (pkt.payloadType == UM_PAYLOAD_CLIENT_REG_REQ || pkt.payloadType == UM_PAYLOAD_CLIENT_REG_ACK) {
     snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "Reg %s", srcShort);
   } else if (pkt.payloadType == UM_PAYLOAD_WIJK_DISCOVERY_REQ || pkt.payloadType == UM_PAYLOAD_WIJK_DISCOVERY_RESP) {
     snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "Disc %s", srcShort);
-  } else {
+  } else if (!isEmergency) {
     snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "RX %s", srcShort);
   }
 
@@ -1493,6 +1509,7 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
   bool deliverLocal = isEmergency || isControl ||
                       ((_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY || _role == MESH_WTW_REPEATER) ? true : (wijkMatch && clientMatch));
 
+  bool emergencyAllowed = true;
   if (deliverLocal && (chSlot >= 0 || umHasFlag(&pkt, UM_FLAG_UNENCRYPTED_HAM))) {
     uint8_t plain[UM_MAX_PAYLOAD_SIZE + 1];
     size_t plainLen = 0;
@@ -1510,6 +1527,17 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
 
     if (decryptedOk) {
       plain[plainLen] = '\0';
+      // 112 No-Repeat & Anti-Flood Guard: drop duplicate content (60s), sender bursts (10s), or global flood (6/min)
+      // BEFORE delivering to LCD displays / callbacks or relaying!
+      if (isEmergency || is112) {
+        if (!_emergGuard.checkAndRecord(pkt.srcMac, plain, plainLen, nowMs)) {
+          UM_DEBUG_PRINTF("[112] Suppressed repeat/flood 112 from %s\n", srcShort);
+          return;
+        }
+        _stats.emergency112++;
+        snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "112 %s", srcShort);
+      }
+
       if (pkt.payloadType == UM_PAYLOAD_WIJK_DISCOVERY_REQ || pkt.payloadType == UM_PAYLOAD_WIJK_DISCOVERY_RESP) {
         handleWijkDiscoveryPacket(&pkt, plain, plainLen, rssi);
       } else if (pkt.payloadType == UM_PAYLOAD_CLIENT_REG_REQ) {
@@ -1536,8 +1564,11 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
           _userV2Callback(&pkt, plain, plainLen, is112, mac);
         }
       }
+    } else if (isEmergency) {
+      emergencyAllowed = false;
     }
   }
+  if (!emergencyAllowed) return;
 
   // Forward to WTW LoRa Gateway if active (WTWRouter filters local-only vs remote prefix vs 112 & HAM rules!)
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
@@ -1552,11 +1583,15 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
   }
 #endif
 
-  // Local ESP-NOW TTL relay (skip control handshakes & terminal unicasts; token-bucket rate-limited, 112 bypasses)
+  // Local ESP-NOW TTL relay (skip control handshakes & terminal unicasts; token-bucket rate-limited).
+  // For 112 emergencies: leaf devices (LCD displays/sensors) do NOT repeat 112 by default (_relayEmergency112 == false),
+  // and Coordinators/Gateways emit with ttl = 0 so local displays receive once without a broadcast burst!
   bool terminalUnicast = umMacEqual(pkt.destMac, _myMac) && !isEmergency;
   if (pkt.ttl > 0 && !terminalUnicast && !isControl) {
-    bool allowRelay = isEmergency;
-    if (!allowRelay) {
+    bool allowRelay = false;
+    if (isEmergency) {
+      allowRelay = _relayEmergency112;
+    } else {
       if (nowMs - _relayWindowStartMs >= 1000UL) {
         _relayWindowStartMs = nowMs;
         _relayCountInWindow = 0;
@@ -1568,7 +1603,7 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
     }
     if (allowRelay) {
       MeshPacketV2 relay = pkt;
-      relay.ttl--;
+      relay.ttl = isEmergency ? 0 : (uint8_t)(relay.ttl - 1);
       _txQueue.push(relay, nowMs, false, umHasFlag(&relay, UM_FLAG_UNENCRYPTED_HAM));
     }
   }
@@ -1610,12 +1645,25 @@ void UniversalMesh::update() {
     while (_loraTask.pollMeshInjection(&rxItem)) {
       _seenCache.markSeen(rxItem.packet.messageId, rxItem.packet.payloadType, rxItem.packet.srcMac, millis(), rxItem.packet.bootCount);
       _stats.rxPackets++;
-      if (umHasFlag(&rxItem.packet, UM_FLAG_PRIORITY_EMERGENCY)) {
+
+      uint8_t plain[UM_MAX_PAYLOAD_SIZE + 1];
+      size_t plainLen = 0;
+      bool is112 = false;
+      int chSlot = -1;
+      bool decryptedOk = decryptV2(&rxItem.packet, plain, &plainLen, &is112, &chSlot);
+      bool isEmergPkt = is112 || umHasFlag(&rxItem.packet, UM_FLAG_PRIORITY_EMERGENCY);
+
+      if (isEmergPkt) {
+        if (!_emergGuard.checkAndRecord(rxItem.packet.srcMac, decryptedOk ? plain : nullptr, decryptedOk ? plainLen : 0, millis())) {
+          UM_DEBUG_PRINTLN("[112] Suppressed repeat/flood LoRa 112 before local injection.");
+          continue;
+        }
         _stats.emergency112++;
       }
 
       // Inject LoRa-bridged packets into local ESP-NOW mesh (skip REQ beacons; REQ handler shares RESP locally;
-      // Wijk status pages & admin frames stay off ESP-NOW unless addressed to a co-located cluster peer)
+      // Wijk status pages & admin frames stay off ESP-NOW unless addressed to a co-located cluster peer;
+      // 112 emergencies are injected with ttl=0 so local LCD displays receive once with zero re-broadcast burst!)
       bool isPage = rxItem.packet.payloadType == UM_PAYLOAD_WIJK_PAGE_REQ ||
                     rxItem.packet.payloadType == UM_PAYLOAD_WIJK_PAGE_RESP;
       bool isAdmin = rxItem.packet.payloadType == UM_PAYLOAD_WIJK_ADMIN;
@@ -1623,17 +1671,17 @@ void UniversalMesh::update() {
                             !umMacIsBroadcast(rxItem.packet.targetWijkMac) &&
                             (_clusterDir.find(rxItem.packet.targetWijkMac) != nullptr);
       if (rxItem.packet.payloadType != UM_PAYLOAD_WIJK_DISCOVERY_REQ && ((!isPage && !isAdmin) || forClusterPeer)) {
-        size_t wireLen = umPacketV2WireSize(&rxItem.packet);
-        if (_espNow.sendPacket(reinterpret_cast<const uint8_t*>(&rxItem.packet), wireLen, _broadcastMac)) {
+        MeshPacketV2 espPkt = rxItem.packet;
+        if (isEmergPkt) {
+          espPkt.ttl = 0; // Single-shot delivery to local LCD displays & clients (no ESP-NOW echo storm)
+        }
+        size_t wireLen = umPacketV2WireSize(&espPkt);
+        if (_espNow.sendPacket(reinterpret_cast<const uint8_t*>(&espPkt), wireLen, _broadcastMac)) {
           _stats.forwardedMesh++;
         }
       }
 
-      uint8_t plain[UM_MAX_PAYLOAD_SIZE + 1];
-      size_t plainLen = 0;
-      bool is112 = false;
-      int chSlot = -1;
-      if (decryptV2(&rxItem.packet, plain, &plainLen, &is112, &chSlot)) {
+      if (decryptedOk) {
         plain[plainLen] = '\0';
         char origShort[9];
         umMacToShortString(rxItem.packet.originWijkMac, origShort);

@@ -16,6 +16,9 @@
 * **Two Critical Core Fixes (All Boards):**
   * **SX1262 Full TX Power (`setCurrentLimit(140)`) & RX Boosted Gain (SX1262 + LR1121):** Fixes RadioLib's default 60 mA SX1262 OCP limit that starved 22 dBm transmissions, recovering ~15–20 dB of real-world link budget.
   * **`SeenMessageCache` `bootCount` Keying:** Includes `pkt.bootCount` in deduplication tuples so rebooted nodes (restarting `messageId` at `1`) are never dropped as duplicates.
+* **Channel `112` No-Repeat & Anti-Flood Protection (`EmergencyGuard`, `UniversalMesh`, `WTWRouter`):**
+  * Leaf devices (`MESH_NODE` — LCD displays, sensors, clients) **no longer repeat `112` emergency messages** (`UM_NODE_RELAY_112 = 0` default), and Coordinators/Gateways deliver `112` into local ESP-NOW with `ttl = 0`, preventing display storms and bursts.
+  * Added `EmergencyGuard` across both `UniversalMesh` and `WTWRouter` (including the nRF52 Solar P1 repeater): **60-second identical-content deduplication per sender** (even with new `messageId`s), **10-second per-sender cooldown**, and **6/minute global flood cap**.
 * **Sensors-First Automatic Repeater Mode (`UniversalMeshCoordinator`, `UniversalMesh`):**
   * **Priority 1 = `Sensor -> Wijk -> Coordinator -> Channel -> MQTT`:** Any LoRa board with **no MQTT broker configured** (no global `mqttBroker` and no per-channel `host:port/topic` broker) automatically starts in **`MESH_WTW_REPEATER` (`role = 3`)** mode.
   * In Repeater mode it relays LoRa WTW multi-hop traffic, bridges via ESP-NOW Cluster Mode (`0x2A`) to any co-located MQTT Coordinator, relays local ESP-NOW packets (`ttl > 0`), and answers Wijk Status Pages — while refusing local sensor registrations (`LOCAL_WIJK_SCAN` / `CLIENT_REG_REQ` / legacy `PING`) so sensors always bind to a real MQTT-capable Coordinator. Configuring an MQTT broker and rebooting automatically promotes it back to a full `WTW Gateway`.

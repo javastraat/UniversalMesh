@@ -8,6 +8,7 @@
 #include "UMConfig.h"
 #include "UMCrypto.h"
 #include "SeenMessageCache.h"
+#include "EmergencyGuard.h"
 #include "PriorityPacketQueue.h"
 #include "WijkDirectory.h"
 #include "ClusterDirectory.h"
@@ -91,7 +92,8 @@ class WTWRouter {
     const WijkDirectory*    _wijkDir;
     const ClusterDirectory* _clusterDir;
     SeenMessageCache        _seenCache;
-    PriorityPacketQueue _loraTxQueue;
+    EmergencyGuard          _emergGuard;
+    PriorityPacketQueue     _loraTxQueue;
     PriorityPacketQueue _meshInjectQueue;
     DutyCycleTracker    _dutyTracker;
     Stats               _stats;

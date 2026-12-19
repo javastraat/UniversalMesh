@@ -167,6 +167,9 @@ static void onMeshV2Message(const MeshPacketV2* pkt,
   text[n] = '\0';
 
   // 1. Always give Channel 112 highest visual priority
+  // 1. Always prioritize Emergency 112 alerts (guaranteed non-repeating & anti-flood protected:
+  //    leaf displays never re-broadcast 112, identical content is deduped for 60s per sender,
+  //    and bursts are rate-limited to 1/10s per sender and 6/min globally)
   if (isEmergency112 || umHasFlag(pkt, UM_FLAG_PRIORITY_EMERGENCY)) {
     renderEmergency112(fromMac, text);
     return;

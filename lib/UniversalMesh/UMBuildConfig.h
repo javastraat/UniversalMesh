@@ -154,7 +154,25 @@
 #endif
 
 #ifndef UM_RELAY_MAX_PER_SEC
-  #define UM_RELAY_MAX_PER_SEC 20           // Token-bucket cap on normal ESP-NOW relays (112 bypasses)
+  #define UM_RELAY_MAX_PER_SEC 20           // Token-bucket cap on normal ESP-NOW relays
+#endif
+
+// --- CHANNEL 112 NO-REPEAT & ANTI-FLOOD DEFAULTS ---
+// Leaf devices (LCD displays, sensors, clients) do NOT repeat 112 by default so displays never burst/flood.
+#ifndef UM_NODE_RELAY_112
+  #define UM_NODE_RELAY_112 0
+#endif
+
+#ifndef UM_112_DEDUP_WINDOW_MS
+  #define UM_112_DEDUP_WINDOW_MS 60000UL    // Suppress identical 112 content from same sender for 60s
+#endif
+
+#ifndef UM_112_SENDER_COOLDOWN_MS
+  #define UM_112_SENDER_COOLDOWN_MS 10000UL // Min 10s between distinct 112 messages from the same sender
+#endif
+
+#ifndef UM_112_MAX_PER_MIN
+  #define UM_112_MAX_PER_MIN 6              // Global cap: max 6 distinct 112 messages/minute per node
 #endif
 
 #ifndef UM_ESPNOW_RX_QUEUE_DEPTH

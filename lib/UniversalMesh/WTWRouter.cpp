@@ -115,6 +115,7 @@ void WTWRouter::begin(const UMNodeConfig& cfg, const uint8_t localWijkMac[6],
   _public1 = UMCrypto::createPublic1Channel();
   _emergency112 = UMCrypto::createEmergency112Channel();
   _seenCache.clear();
+  _emergGuard.clear();
   _loraTxQueue.clear();
   _meshInjectQueue.clear();
   _dutyTracker.clear();
@@ -253,6 +254,16 @@ bool WTWRouter::routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool f
     }
   }
 
+  if (isEmergency) {
+    const uint8_t* emergSrc = umMacIsZero(outPkt.srcMac) ? outPkt.originWijkMac : outPkt.srcMac;
+    const uint8_t* contentPtr = umHasFlag(&outPkt, UM_FLAG_UNENCRYPTED_HAM) ? outPkt.payload : nullptr;
+    size_t contentLen = umHasFlag(&outPkt, UM_FLAG_UNENCRYPTED_HAM) ? outPkt.payloadLen : 0;
+    if (!_emergGuard.checkAndRecord(emergSrc, contentPtr, contentLen, nowMs)) {
+      _stats.droppedPolicy++;
+      return false;
+    }
+  }
+
   _seenCache.markSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs, pkt.bootCount);
   umIncrementHopCount(&outPkt);
 
@@ -305,6 +316,16 @@ bool WTWRouter::routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool r
       hamCh = &_public1;
     }
     if (hamCh && !UMCrypto::verifyPacketMic(*hamCh, &pkt)) {
+      _stats.droppedPolicy++;
+      return false;
+    }
+  }
+
+  if (isEmergency) {
+    const uint8_t* emergSrc = umMacIsZero(pkt.srcMac) ? pkt.originWijkMac : pkt.srcMac;
+    const uint8_t* contentPtr = umHasFlag(&pkt, UM_FLAG_UNENCRYPTED_HAM) ? pkt.payload : nullptr;
+    size_t contentLen = umHasFlag(&pkt, UM_FLAG_UNENCRYPTED_HAM) ? pkt.payloadLen : 0;
+    if (!_emergGuard.checkAndRecord(emergSrc, contentPtr, contentLen, nowMs)) {
       _stats.droppedPolicy++;
       return false;
     }

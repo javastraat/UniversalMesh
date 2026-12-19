@@ -14,6 +14,7 @@
 #include "WijkDirectory.h"
 #include "ClientDirectory.h"
 #include "ClusterDirectory.h"
+#include "EmergencyGuard.h"
 
 static int gTestsRun = 0;
 static int gTestsFailed = 0;
@@ -1080,6 +1081,64 @@ static bool test_cluster_directory_and_cross_band_bridging() {
   return true;
 }
 
+// ----------------------------------------------------------------------------
+// 16. Channel 112 No-Repeat, Burst Cooldown & Anti-Flood Guard
+// ----------------------------------------------------------------------------
+static bool test_emergency_112_no_repeat_and_anti_flood() {
+  EmergencyGuard guard; // defaults: 60s content dedup, 10s sender cooldown, 6/min global cap
+  const uint8_t senderA[6] = {0xAA, 0x11, 0x22, 0x33, 0x44, 0x01};
+  const uint8_t senderB[6] = {0xAA, 0x11, 0x22, 0x33, 0x44, 0x02};
+  const char* sos1 = "POWER OUTAGE SECTOR 4";
+  const char* sos2 = "WATER MAIN BREAK";
+
+  // 1) First 112 from senderA passes
+  ASSERT_TRUE(guard.checkAndRecord(senderA, reinterpret_cast<const uint8_t*>(sos1), strlen(sos1), 10000));
+
+  // 2) Immediate burst (even with different text) from senderA blocked by 10s cooldown
+  ASSERT_TRUE(!guard.checkAndRecord(senderA, reinterpret_cast<const uint8_t*>(sos2), strlen(sos2), 15000));
+
+  // 3) Same text from senderA after 10s cooldown STILL blocked by 60s content dedup!
+  ASSERT_TRUE(!guard.checkAndRecord(senderA, reinterpret_cast<const uint8_t*>(sos1), strlen(sos1), 35000));
+
+  // 4) Different text from senderA after 10s cooldown passes
+  ASSERT_TRUE(guard.checkAndRecord(senderA, reinterpret_cast<const uint8_t*>(sos2), strlen(sos2), 21000));
+
+  // 5) Same text from a DIFFERENT sender (senderB) passes independently
+  ASSERT_TRUE(guard.checkAndRecord(senderB, reinterpret_cast<const uint8_t*>(sos1), strlen(sos1), 22000));
+
+  // 6) Global flood cap (6/min across all senders): 3 used so far -> 3 more distinct senders pass, 7th blocked!
+  for (uint8_t i = 3; i <= 5; i++) {
+    uint8_t s[6] = {0xAA, 0x11, 0x22, 0x33, 0x44, i};
+    ASSERT_TRUE(guard.checkAndRecord(s, reinterpret_cast<const uint8_t*>(sos1), strlen(sos1), 25000 + i * 100));
+  }
+  const uint8_t senderFlood[6] = {0xAA, 0x11, 0x22, 0x33, 0x44, 0x99};
+  ASSERT_TRUE(!guard.checkAndRecord(senderFlood, reinterpret_cast<const uint8_t*>(sos1), strlen(sos1), 26000));
+
+  // 7) After 60s window expires, senderA can send sos1 again cleanly
+  ASSERT_TRUE(guard.checkAndRecord(senderA, reinterpret_cast<const uint8_t*>(sos1), strlen(sos1), 71000));
+
+  // 8) Verify WTWRouter enforces anti-flood on repeated 112 bursts with fresh messageIds
+  UMCryptoChannel ch112 = UMCrypto::createEmergency112Channel();
+  UMNodeConfig cfg;
+  UMConfig::loadDefaults(cfg);
+  cfg.loraBand = 2;
+  WTWRouter r;
+  r.begin(cfg, MAC_WIJK1, ch112);
+
+  MeshPacketV2 p1, p2;
+  umInitPacketV2(&p1, ch112.channelHash, 9001, MAC_WIJK1, MAC_BCAST, 3, UM_PAYLOAD_EMERGENCY_TEXT);
+  umMacCopy(p1.srcMac, senderA);
+  UMCrypto::encryptPacketPayload(ch112, &p1, reinterpret_cast<const uint8_t*>(sos1), strlen(sos1));
+  ASSERT_TRUE(r.routeLocalToLoRa(p1, 10000, false));
+
+  // Second 112 with brand-new messageId 2 seconds later from same sender -> MUST be dropped!
+  umInitPacketV2(&p2, ch112.channelHash, 9002, MAC_WIJK1, MAC_BCAST, 3, UM_PAYLOAD_EMERGENCY_TEXT);
+  umMacCopy(p2.srcMac, senderA);
+  UMCrypto::encryptPacketPayload(ch112, &p2, reinterpret_cast<const uint8_t*>(sos1), strlen(sos1));
+  ASSERT_TRUE(!r.routeLocalToLoRa(p2, 12000, false));
+  return true;
+}
+
 int main() {
   printf("=== UniversalMesh v%s Native Unit Tests ===\n", UM_VERSION);
 
@@ -1098,6 +1157,7 @@ int main() {
   RUN_TEST(test_seen_cache_srcmac_and_malformed_packets);
   RUN_TEST(test_cluster_directory_and_cross_band_bridging);
   RUN_TEST(test_admin_command_sign_verify);
+  RUN_TEST(test_emergency_112_no_repeat_and_anti_flood);
 
   printf("\nResult: %d/%d tests passed.\n", gTestsRun - gTestsFailed, gTestsRun);
   return (gTestsFailed == 0) ? 0 : 1;

@@ -171,20 +171,13 @@ bool WTWRouter::routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool f
     umMacSetBroadcast(outPkt.nextHopWijkMac); // All Wijks relay 112
   } else if (forceEscalation || hasRemotePrefix) {
     umSetFlag(&outPkt, UM_FLAG_WTW_ROUTABLE);
-    // Low-traffic interactive queries (status page, admin) flood instead of taking the single
-    // directed next hop: they are rare and rate-limited, so the extra airtime is cheap, and it
-    // means a dropped relay at one node no longer silently kills the whole round trip - any Wijk
-    // that can hear the target directly (even one not on the "known" route) delivers it anyway.
-    bool isInteractiveQuery = outPkt.payloadType == UM_PAYLOAD_WIJK_PAGE_REQ ||
-                              outPkt.payloadType == UM_PAYLOAD_WIJK_PAGE_RESP ||
-                              outPkt.payloadType == UM_PAYLOAD_WIJK_ADMIN;
     // Distance-Vector next-hop lookup:
     // - Direct 1-hop Wijk -> nextHop = targetWijkMac (direct delivery)
     // - Known 2..3-hop Wijk -> nextHop = route.nextHopMac (directed forwarding)
     // - Cluster peer owns the route (e.g. other LoRa band) -> let that cluster peer transmit!
-    // - Unknown Wijk / Broadcast / interactive query -> nextHop = FF:FF:FF:FF:FF:FF (controlled flood)
+    // - Unknown Wijk / Broadcast -> nextHop = FF:FF:FF:FF:FF:FF (controlled flood)
     uint8_t resolvedNextHop[6];
-    if (!isInteractiveQuery && !umMacIsBroadcast(outPkt.targetWijkMac) &&
+    if (!umMacIsBroadcast(outPkt.targetWijkMac) &&
         _wijkDir && _wijkDir->resolveNextHop(outPkt.targetWijkMac, resolvedNextHop)) {
       if (clusterActive && _clusterDir->find(resolvedNextHop) != nullptr) {
         _stats.droppedNotNextHop++;
@@ -353,11 +346,7 @@ bool WTWRouter::routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool r
                     !forMyClusterPeer &&
                     umCanRelayLoRa(&pkt) &&
                     (isEmergency || umHasFlag(&pkt, UM_FLAG_WTW_ROUTABLE));
-  // Interactive queries (status page, admin) always flood: see routeLocalToLoRa for why.
-  bool isInteractiveQuery = pkt.payloadType == UM_PAYLOAD_WIJK_PAGE_REQ ||
-                            pkt.payloadType == UM_PAYLOAD_WIJK_PAGE_RESP ||
-                            pkt.payloadType == UM_PAYLOAD_WIJK_ADMIN;
-  bool addressedToOtherHop = !isEmergency && !isInteractiveQuery &&
+  bool addressedToOtherHop = !isEmergency &&
                              !umMacIsZero(pkt.nextHopWijkMac) &&
                              !umMacIsBroadcast(pkt.nextHopWijkMac) &&
                              !umMacEqual(pkt.nextHopWijkMac, _localWijkMac);
@@ -366,7 +355,7 @@ bool WTWRouter::routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool r
   uint8_t resolvedNextHop[6];
   umMacSetBroadcast(resolvedNextHop);
   bool nextHopIsClusterPeer = false;
-  if (wantsRelay && !addressedToOtherHop && !isEmergency && !isInteractiveQuery && !umMacIsBroadcast(pkt.targetWijkMac) &&
+  if (wantsRelay && !addressedToOtherHop && !isEmergency && !umMacIsBroadcast(pkt.targetWijkMac) &&
       _wijkDir && _wijkDir->resolveNextHop(pkt.targetWijkMac, resolvedNextHop)) {
     nextHopIsClusterPeer = clusterActive && (_clusterDir->find(resolvedNextHop) != nullptr);
   }

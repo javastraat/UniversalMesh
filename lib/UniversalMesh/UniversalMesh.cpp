@@ -37,6 +37,9 @@ UniversalMesh::UniversalMesh()
     _relayCountInWindow(0),
     _pageVersion(0),
     _lastPageAnswerMs(0),
+    _pendingPageTo{},
+    _pendingPageDueMs(0),
+    _pendingPage(false),
     _adminKey{},
     _hasAdminKey(false),
     _lastAdminCounter(0)
@@ -1143,11 +1146,9 @@ void UniversalMesh::handleWijkPagePacket(const MeshPacketV2* pkt, const uint8_t*
     uint32_t now = millis();
     if (_lastPageAnswerMs && now - _lastPageAnswerMs < 10000UL) return;   // at most one page per 10 s (air time)
     _lastPageAnswerMs = now;
-    char page[UM_MAX_PAYLOAD_SIZE + 1];
-    size_t n = buildOwnPage(page, sizeof(page));
-    if (n > UM_MAX_PAYLOAD_SIZE) n = UM_MAX_PAYLOAD_SIZE;
-    sendV2Dial(UM_CHANNEL_1_NAME, pkt->originWijkMac, _broadcastMac, UM_PAYLOAD_WIJK_PAGE_RESP, 0x00,
-               reinterpret_cast<const uint8_t*>(page), n, false, 4);
+    umMacCopy(_pendingPageTo, pkt->originWijkMac);
+    _pendingPageDueMs = now + 300UL + (uint32_t)(micros() % 400UL);
+    _pendingPage = true;
     return;
   }
 
@@ -1614,6 +1615,15 @@ void UniversalMesh::update() {
   // Process incoming ESP-NOW frames on the main loop task (thread-safe!)
   drainRxQueue();
 #endif
+
+  if (_pendingPage && (int32_t)(millis() - _pendingPageDueMs) >= 0) {
+    _pendingPage = false;
+    char page[UM_MAX_PAYLOAD_SIZE + 1];
+    size_t n = buildOwnPage(page, sizeof(page));
+    if (n > UM_MAX_PAYLOAD_SIZE) n = UM_MAX_PAYLOAD_SIZE;
+    sendV2Dial(UM_CHANNEL_1_NAME, _pendingPageTo, _broadcastMac, UM_PAYLOAD_WIJK_PAGE_RESP, 0x00,
+               reinterpret_cast<const uint8_t*>(page), n, false, 4);
+  }
 
   // Drain local priority TX queue (112 Emergency packets go immediately; normal frames paced by 20ms to prevent back-to-back ESP-NOW RX loss)
   PriorityPacketQueue::Item item;

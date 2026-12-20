@@ -274,6 +274,7 @@ inline bool umIsLegacyPacketV1(const uint8_t* data, size_t len) {
 struct __attribute__((packed)) UMWijkNeighborAdv {
   uint8_t wijkMac[6];    // Reachable neighbor Wijk MAC
   uint8_t hops;          // Hop count from advertising Wijk (1 = direct, 2 = 2nd hop)
+  uint8_t role;          // MeshRole of the neighbor (0 = unknown), so route-learned entries show the real role
   char    wijkName[12];  // Short friendly label
 };
 
@@ -289,7 +290,7 @@ struct __attribute__((packed)) UMWijkBeaconPayload {
   char     wijkName[20]; // Friendly optional name (e.g. "Wijk-1")
 };
 
-// Extended beacon with up to 6 advertised neighbors (43 + 6*19 = 157 bytes <= 200B payload)
+// Extended beacon with up to 6 advertised neighbors (43 + 6*20 = 163 bytes <= 200B payload)
 struct __attribute__((packed)) UMWijkBeaconExtPayload {
   UMWijkBeaconPayload base;
   uint8_t             neighborCount;

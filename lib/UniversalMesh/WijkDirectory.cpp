@@ -89,7 +89,8 @@ bool WijkDirectory::upsertIndirectRoute(const uint8_t destWijkMac[6],
                                         uint8_t hops,
                                         const char* wijkName,
                                         uint32_t nowMs,
-                                        int16_t rssi) {
+                                        int16_t rssi,
+                                        uint8_t role) {
   if (!destWijkMac || !viaWijkMac) return false;
   if (umMacIsZero(destWijkMac) || umMacIsBroadcast(destWijkMac)) return false;
   if (umMacIsZero(viaWijkMac) || umMacIsBroadcast(viaWijkMac)) return false;
@@ -111,6 +112,9 @@ bool WijkDirectory::upsertIndirectRoute(const uint8_t destWijkMac[6],
           strncpy(e.wijkName, wijkName, sizeof(e.wijkName) - 1);
           e.wijkName[sizeof(e.wijkName) - 1] = '\0';
         }
+        // Fill in the role only if we still don't know it; never clobber a role
+        // learned from the node's own direct beacon with a relayed one.
+        if (role != MESH_NODE && e.role == MESH_NODE) e.role = role;
         return true;
       }
       return false; // Existing shorter & fresh route preserved
@@ -125,7 +129,10 @@ bool WijkDirectory::upsertIndirectRoute(const uint8_t destWijkMac[6],
   if (wijkName && wijkName[0]) {
     strncpy(e.wijkName, wijkName, sizeof(e.wijkName) - 1);
   }
-  e.role          = MESH_WTW_GATEWAY;
+  // Role comes from the neighbor advertisement when the relay knew it; otherwise
+  // unknown (MESH_NODE) until the node's own beacon arrives. Stamping
+  // MESH_WTW_GATEWAY here made every multi-hop repeater show up as a gateway.
+  e.role          = role;
   e.hops          = hops;
   e.rssi          = rssi;
   e.lastSeenMs    = nowMs;
@@ -160,6 +167,7 @@ uint8_t WijkDirectory::fillNeighborAds(UMWijkNeighborAdv outAds[UM_BEACON_MAX_NE
       memset(&outAds[count], 0, sizeof(UMWijkNeighborAdv));
       umMacCopy(outAds[count].wijkMac, e.wijkMac);
       outAds[count].hops = e.hops;
+      outAds[count].role = e.role;   // carry the neighbor's role so route-learned nodes show it
       strncpy(outAds[count].wijkName, e.wijkName, sizeof(outAds[count].wijkName) - 1);
       count++;
     }

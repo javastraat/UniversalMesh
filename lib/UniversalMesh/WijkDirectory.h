@@ -45,7 +45,8 @@ class WijkDirectory {
                              uint8_t hops,
                              const char* wijkName,
                              uint32_t nowMs,
-                             int16_t rssi = 0);
+                             int16_t rssi = 0,
+                             uint8_t role = MESH_NODE);
 
     bool resolveNextHop(const uint8_t targetWijkMac[6],
                         uint8_t outNextHopMac[6],

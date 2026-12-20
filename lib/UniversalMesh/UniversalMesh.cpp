@@ -809,7 +809,7 @@ void UniversalMesh::handleClientRegAck(const MeshPacketV2* pkt, const uint8_t* p
           char safeName[13];
           memcpy(safeName, adv.wijkName, 12);
           safeName[12] = '\0';
-          _wijkDir.upsertIndirectRoute(adv.wijkMac, _homeWijkMac, h, safeName, now, rssi);
+          _wijkDir.upsertIndirectRoute(adv.wijkMac, _homeWijkMac, h, safeName, now, rssi, adv.role);
         }
       }
     }

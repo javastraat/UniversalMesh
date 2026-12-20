@@ -60,8 +60,10 @@ bool UniversalMeshCoordinator::begin(uint8_t channel, const char* mqttBroker, ui
     _mqtt.setSocketTimeout(2);
     _mqttBackoffMs = 5000UL;
     _mqttFirstAttemptDone = false;
-    configTime(0, 0, "pool.ntp.org");
   }
+  // NTP needs only WiFi, not MQTT: signed admin commands (reboot/DFU) use the clock as their
+  // counter, so a Standalone/No-MQTT gateway must still sync time.
+  configTime(0, 0, "pool.ntp.org");
 
   if (_mesh.begin(channel, MESH_COORDINATOR)) {
     _mesh.onReceive(meshCallbackWrapper);
@@ -97,8 +99,10 @@ bool UniversalMeshCoordinator::beginGateway(const UMNodeConfig& cfg,
     _mqtt.setSocketTimeout(2);
     _mqttBackoffMs = 5000UL;
     _mqttFirstAttemptDone = false;
-    configTime(0, 0, "pool.ntp.org");
   }
+  // NTP needs only WiFi, not MQTT: signed admin commands (reboot/DFU) use the clock as their
+  // counter, so a Standalone/No-MQTT gateway or a WTW Repeater must still sync time.
+  configTime(0, 0, "pool.ntp.org");
 
   bool hasChannelBroker = false;
   if (!_cfg.standaloneCoordinator) {

@@ -975,7 +975,7 @@ void UniversalMesh::handleClusterSync(const MeshPacketV2* pkt, const uint8_t* pa
         char safeName[13];
         memcpy(safeName, adv.wijkName, 12);
         safeName[12] = '\0';
-        _wijkDir.upsertIndirectRoute(adv.wijkMac, cb.peerMac, totalHops, safeName, now, rssi);
+        _wijkDir.upsertIndirectRoute(adv.wijkMac, cb.peerMac, totalHops, safeName, now, rssi, adv.role);
       }
     }
   }
@@ -1036,7 +1036,7 @@ void UniversalMesh::handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uin
           char safeName[13];
           memcpy(safeName, adv.wijkName, 12);
           safeName[12] = '\0';
-          _wijkDir.upsertIndirectRoute(adv.wijkMac, viaMac, totalHops, safeName, now, rssi);
+          _wijkDir.upsertIndirectRoute(adv.wijkMac, viaMac, totalHops, safeName, now, rssi, adv.role);
         }
       }
     }

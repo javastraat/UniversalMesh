@@ -374,7 +374,9 @@ bool sendBeacon(uint8_t type) {
   ext.base.clientCount = 0;
   ext.base.uptimeSec = millis() / 1000UL;
   strncpy(ext.base.wijkName, cfgNow.name, sizeof ext.base.wijkName - 1);
-  ext.neighborCount = wijks.fillNeighborAds(ext.neighbors, myMac, 2);
+  uint8_t roles[UM_BEACON_MAX_NEIGHBORS];
+  ext.neighborCount = wijks.fillNeighborAds(ext.neighbors, myMac, 2, roles);
+  umPutNeighborRoles(reinterpret_cast<uint8_t*>(ext.neighbors), ext.neighborCount, roles);
 
   MeshPacketV2 pkt;
   umInitPacketV2(&pkt, publicCh.channelHash, nextMessageId(), myMac, BROADCAST, hopsRunning, type,
@@ -427,7 +429,8 @@ void handleBeacon(const MeshPacketV2& pkt, const uint8_t* payload, size_t len, i
           char name[13];
           memcpy(name, adv.wijkName, 12);
           name[12] = '\0';
-          wijks.upsertIndirectRoute(adv.wijkMac, via, total, name, now, rssi);
+          wijks.upsertIndirectRoute(adv.wijkMac, via, total, name, now, rssi,
+                                    umNeighborRole(ads, len - (size_t)(ads - payload), n, i));
         }
       }
     }

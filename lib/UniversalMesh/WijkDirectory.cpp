@@ -153,7 +153,8 @@ bool WijkDirectory::resolveNextHop(const uint8_t targetWijkMac[6],
 
 uint8_t WijkDirectory::fillNeighborAds(UMWijkNeighborAdv outAds[UM_BEACON_MAX_NEIGHBORS],
                                        const uint8_t excludeMac[6],
-                                       uint8_t maxAdvertisedHops) const {
+                                       uint8_t maxAdvertisedHops,
+                                       uint8_t outRoles[UM_BEACON_MAX_NEIGHBORS]) const {
   if (!outAds) return 0;
   uint8_t count = 0;
 
@@ -167,8 +168,8 @@ uint8_t WijkDirectory::fillNeighborAds(UMWijkNeighborAdv outAds[UM_BEACON_MAX_NE
       memset(&outAds[count], 0, sizeof(UMWijkNeighborAdv));
       umMacCopy(outAds[count].wijkMac, e.wijkMac);
       outAds[count].hops = e.hops;
-      outAds[count].role = e.role;   // carry the neighbor's role so route-learned nodes show it
       strncpy(outAds[count].wijkName, e.wijkName, sizeof(outAds[count].wijkName) - 1);
+      if (outRoles) outRoles[count] = e.role;   // carry the neighbor's role so route-learned nodes show it
       count++;
     }
   }

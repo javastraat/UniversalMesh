@@ -717,7 +717,9 @@ void UniversalMesh::handleClientRegReq(const MeshPacketV2* pkt, const uint8_t* p
   ack.base.clientCount = (uint8_t)_clientDir.count();
   ack.base.uptimeSec   = millis() / 1000UL;
   strncpy(ack.base.wijkName, _nodeName, sizeof(ack.base.wijkName) - 1);
-  ack.neighborCount    = _wijkDir.fillNeighborAds(ack.neighbors, _myMac, UM_MAX_ROUTE_HOPS);
+  uint8_t ackRoles[UM_BEACON_MAX_NEIGHBORS];
+  ack.neighborCount    = _wijkDir.fillNeighborAds(ack.neighbors, _myMac, UM_MAX_ROUTE_HOPS, ackRoles);
+  umPutNeighborRoles(reinterpret_cast<uint8_t*>(ack.neighbors), ack.neighborCount, ackRoles);
 
   uint8_t zeroWijk[6] = {0};
   sendV2Dial(UM_CHANNEL_1_NAME, zeroWijk, clientMac,
@@ -812,7 +814,8 @@ void UniversalMesh::handleClientRegAck(const MeshPacketV2* pkt, const uint8_t* p
           char safeName[13];
           memcpy(safeName, adv.wijkName, 12);
           safeName[12] = '\0';
-          _wijkDir.upsertIndirectRoute(adv.wijkMac, _homeWijkMac, h, safeName, now, rssi, adv.role);
+          _wijkDir.upsertIndirectRoute(adv.wijkMac, _homeWijkMac, h, safeName, now, rssi,
+                                       umNeighborRole(adBase, len - (size_t)(adBase - payload), nCount, i));
         }
       }
     }
@@ -842,7 +845,9 @@ bool UniversalMesh::sendWijkBeacon(uint8_t payloadType) {
   strncpy(ext.base.wijkName, _nodeName, sizeof(ext.base.wijkName) - 1);
 
   // Advertise up to 6 known neighbor Wijks (1-hop & 2-hop) so neighbors build a 2..3-hop routing table!
-  ext.neighborCount = _wijkDir.fillNeighborAds(ext.neighbors, _myMac, 2);
+  uint8_t extRoles[UM_BEACON_MAX_NEIGHBORS];
+  ext.neighborCount = _wijkDir.fillNeighborAds(ext.neighbors, _myMac, 2, extRoles);
+  umPutNeighborRoles(reinterpret_cast<uint8_t*>(ext.neighbors), ext.neighborCount, extRoles);
   size_t wirePayloadLen = umWijkBeaconExtWireSize(ext.neighborCount);
 
 #if defined(ESP32) && defined(UM_PLUGIN_LORA_EX) && UM_STRICT_WTW_LORA
@@ -914,7 +919,9 @@ bool UniversalMesh::sendClusterBeacon() {
 
   // Advertise up to 6 non-cluster remote Wijks so cluster peers (433, 868, ESP-NOW MQTT) share routes
   UMWijkNeighborAdv tmpAds[UM_BEACON_MAX_NEIGHBORS];
-  uint8_t rawCount = _wijkDir.fillNeighborAds(tmpAds, _myMac, 2);
+  uint8_t tmpRoles[UM_BEACON_MAX_NEIGHBORS];
+  uint8_t outRoles[UM_BEACON_MAX_NEIGHBORS];
+  uint8_t rawCount = _wijkDir.fillNeighborAds(tmpAds, _myMac, 2, tmpRoles);
   uint8_t outCount = 0;
   for (uint8_t i = 0; i < rawCount && outCount < UM_BEACON_MAX_NEIGHBORS; i++) {
     uint8_t nh[6];
@@ -922,9 +929,11 @@ bool UniversalMesh::sendClusterBeacon() {
       continue; // Split-horizon: do not re-advertise routes learned via another cluster peer
     }
     if (_clusterDir.find(tmpAds[i].wijkMac) != nullptr) continue;
+    outRoles[outCount] = tmpRoles[i];
     cb.neighbors[outCount++] = tmpAds[i];
   }
   cb.neighborCount = outCount;
+  umPutNeighborRoles(reinterpret_cast<uint8_t*>(cb.neighbors), outCount, outRoles);
 
   size_t wireLen = umClusterBeaconWireSize(outCount);
   MeshPacketV2 pkt;
@@ -978,7 +987,8 @@ void UniversalMesh::handleClusterSync(const MeshPacketV2* pkt, const uint8_t* pa
         char safeName[13];
         memcpy(safeName, adv.wijkName, 12);
         safeName[12] = '\0';
-        _wijkDir.upsertIndirectRoute(adv.wijkMac, cb.peerMac, totalHops, safeName, now, rssi, adv.role);
+        _wijkDir.upsertIndirectRoute(adv.wijkMac, cb.peerMac, totalHops, safeName, now, rssi,
+                                     umNeighborRole(adBase, len - baseSize, nCount, i));
       }
     }
   }
@@ -1039,7 +1049,8 @@ void UniversalMesh::handleWijkDiscoveryPacket(const MeshPacketV2* pkt, const uin
           char safeName[13];
           memcpy(safeName, adv.wijkName, 12);
           safeName[12] = '\0';
-          _wijkDir.upsertIndirectRoute(adv.wijkMac, viaMac, totalHops, safeName, now, rssi, adv.role);
+          _wijkDir.upsertIndirectRoute(adv.wijkMac, viaMac, totalHops, safeName, now, rssi,
+                                       umNeighborRole(adBase, len - (size_t)(adBase - payload), nCount, i));
         }
       }
     }

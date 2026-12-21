@@ -54,7 +54,8 @@ class WijkDirectory {
 
     uint8_t fillNeighborAds(UMWijkNeighborAdv outAds[UM_BEACON_MAX_NEIGHBORS],
                             const uint8_t excludeMac[6] = nullptr,
-                            uint8_t maxAdvertisedHops = 2) const;
+                            uint8_t maxAdvertisedHops = 2,
+                            uint8_t outRoles[UM_BEACON_MAX_NEIGHBORS] = nullptr) const;
 
     const UMWijkEntry* find(const uint8_t wijkMac[6]) const;
     const UMWijkEntry* at(size_t index) const;

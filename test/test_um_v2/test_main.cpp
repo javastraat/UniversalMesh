@@ -1086,6 +1086,58 @@ static bool test_cluster_directory_and_cross_band_bridging() {
 // ----------------------------------------------------------------------------
 // 16. Channel 112 No-Repeat, Burst Cooldown & Anti-Flood Guard
 // ----------------------------------------------------------------------------
+// Neighbor roles ride in a trailing block, so a beacon from new firmware still parses on old firmware
+// (19-byte entries, extra bytes ignored) and a beacon from old firmware still parses on new (role 0 = unknown).
+static bool test_neighbor_roles_wire_compat() {
+  ASSERT_EQ(sizeof(UMWijkNeighborAdv), (size_t)19);
+
+  WijkDirectory dir;
+  UMWijkBeaconPayload b = {};
+  const uint8_t MAC_A[6] = {0x02, 0, 0, 0, 0, 0xA1};
+  const uint8_t MAC_B[6] = {0x02, 0, 0, 0, 0, 0xB2};
+  umMacCopy(b.wijkMac, MAC_A);
+  strcpy(b.wijkName, "Rep-A");
+  b.role = MESH_WTW_REPEATER;
+  b.hops = 1;
+  ASSERT_TRUE(dir.upsert(b, 1000, MAC_A, -60));
+  ASSERT_TRUE(dir.upsertIndirectRoute(MAC_B, MAC_A, 2, "Gw-B", 1000, -60, MESH_WTW_GATEWAY));
+
+  // New sender
+  UMWijkBeaconExtPayload ext = {};
+  uint8_t roles[UM_BEACON_MAX_NEIGHBORS];
+  ext.neighborCount = dir.fillNeighborAds(ext.neighbors, nullptr, 2, roles);
+  ASSERT_EQ(ext.neighborCount, 2);
+  umPutNeighborRoles(reinterpret_cast<uint8_t*>(ext.neighbors), ext.neighborCount, roles);
+  const uint8_t* wire = reinterpret_cast<const uint8_t*>(&ext);
+  size_t len = umWijkBeaconExtWireSize(ext.neighborCount);
+  ASSERT_EQ(len, sizeof(UMWijkBeaconPayload) + 1 + 2 * 19 + 2);
+
+  // Old receiver: length check of 19-byte entries passes and every entry reads cleanly
+  const uint8_t* ads = wire + sizeof(UMWijkBeaconPayload) + 1;
+  ASSERT_TRUE(len >= sizeof(UMWijkBeaconPayload) + 1 + 2 * 19);
+  UMWijkNeighborAdv a0, a1;
+  memcpy(&a0, ads, 19);
+  memcpy(&a1, ads + 19, 19);
+  ASSERT_TRUE(umMacEqual(a0.wijkMac, MAC_A));
+  ASSERT_TRUE(umMacEqual(a1.wijkMac, MAC_B));
+  ASSERT_EQ(a1.hops, 2);
+  ASSERT_TRUE(strcmp(a1.wijkName, "Gw-B") == 0);
+
+  // New receiver reads the roles
+  size_t avail = len - sizeof(UMWijkBeaconPayload) - 1;
+  ASSERT_EQ(umNeighborRole(ads, avail, 2, 0), (uint8_t)MESH_WTW_REPEATER);
+  ASSERT_EQ(umNeighborRole(ads, avail, 2, 1), (uint8_t)MESH_WTW_GATEWAY);
+
+  // Old sender (no role block): new receiver gets 0 = unknown, entries unchanged
+  ASSERT_EQ(umNeighborRole(ads, 2 * 19, 2, 0), (uint8_t)MESH_NODE);
+  ASSERT_EQ(umNeighborRole(ads, 2 * 19, 2, 1), (uint8_t)MESH_NODE);
+
+  // Cluster beacon: base size unchanged, roles after the entries
+  ASSERT_EQ(umClusterBeaconWireSize(0), (size_t)49);
+  ASSERT_EQ(umClusterBeaconWireSize(6), (size_t)(49 + 6 * 19 + 6));
+  return true;
+}
+
 static bool test_emergency_112_no_repeat_and_anti_flood() {
   EmergencyGuard guard; // defaults: 60s content dedup, 10s sender cooldown, 6/min global cap
   const uint8_t senderA[6] = {0xAA, 0x11, 0x22, 0x33, 0x44, 0x01};
@@ -1160,6 +1212,7 @@ int main() {
   RUN_TEST(test_cluster_directory_and_cross_band_bridging);
   RUN_TEST(test_admin_command_sign_verify);
   RUN_TEST(test_emergency_112_no_repeat_and_anti_flood);
+  RUN_TEST(test_neighbor_roles_wire_compat);
 
   printf("\nResult: %d/%d tests passed.\n", gTestsRun - gTestsFailed, gTestsRun);
   return (gTestsFailed == 0) ? 0 : 1;

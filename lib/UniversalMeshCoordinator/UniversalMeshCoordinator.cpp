@@ -8,15 +8,18 @@ UniversalMeshCoordinator::UniversalMeshCoordinator()
     _meshKeySet(false),
     _mqttEnabled(false),
     _forwardedMqtt(0),
+    _blockedMqtt(0),
     _brokerPort(1883),
     _lastMqttReconnect(0),
     _mqttBackoffMs(5000UL),
     _mqttFirstAttemptDone(false),
+    _haDiscWriteIdx(0),
     _v2Observer(nullptr) {
   _instance = this;
   UMConfig::loadDefaults(_cfg);
   memset(_publicKey, 0xAA, 32);
   memset(_meshKey, 0, sizeof(_meshKey));
+  memset(_haDiscCache, 0, sizeof(_haDiscCache));
   snprintf(_lastMqttStatus, sizeof(_lastMqttStatus), "Init");
 }
 
@@ -56,7 +59,7 @@ bool UniversalMeshCoordinator::begin(uint8_t channel, const char* mqttBroker, ui
     _wifiClient.setConnectionTimeout(2000);
 #endif
     _mqtt.setServer(_brokerIp.c_str(), _brokerPort);
-    _mqtt.setBufferSize(256);
+    _mqtt.setBufferSize(1024);
     _mqtt.setSocketTimeout(2);
     _mqttBackoffMs = 5000UL;
     _mqttFirstAttemptDone = false;
@@ -93,7 +96,7 @@ bool UniversalMeshCoordinator::beginGateway(const UMNodeConfig& cfg,
     _wifiClient.setConnectionTimeout(2000);
 #endif
     _mqtt.setServer(_brokerIp.c_str(), _brokerPort);
-    _mqtt.setBufferSize(256);
+    _mqtt.setBufferSize(1024);
     _mqtt.setSocketTimeout(2);
     _mqttBackoffMs = 5000UL;
     _mqttFirstAttemptDone = false;
@@ -103,6 +106,7 @@ bool UniversalMeshCoordinator::beginGateway(const UMNodeConfig& cfg,
   bool hasChannelBroker = false;
   if (!_cfg.standaloneCoordinator) {
     for (int i = 0; i < UM_MAX_CHANNELS; i++) {
+      if (_cfg.mqttChannelSlot >= 0 && i != _cfg.mqttChannelSlot) continue;
       if (_cfg.channels[i].enabled && strchr(_cfg.channels[i].mqttEndpoint, ':') != nullptr) {
         hasChannelBroker = true;
         break;
@@ -174,7 +178,34 @@ void UniversalMeshCoordinator::reconnectMQTT() {
   if (connected) {
     UM_DEBUG_PRINTLN("Connected!");
     _mqttBackoffMs = 5000UL;
+    clearHaDiscoveryCache();
     snprintf(_lastMqttStatus, sizeof(_lastMqttStatus), "Connected");
+    // Publish Home Assistant MQTT Discovery for this Gateway device itself so child sensors link cleanly via via_device
+    char gwMacStr[13];
+    const uint8_t* gwMac = _mesh.localMac();
+    snprintf(gwMacStr, sizeof(gwMacStr), "%02X%02X%02X%02X%02X%02X",
+             gwMac[0], gwMac[1], gwMac[2], gwMac[3], gwMac[4], gwMac[5]);
+    String gwId = "um_" + String(gwMacStr);
+    String gwStateTopic = "mesh/gateway/" + String(gwMacStr) + "/state";
+    JsonDocument gwDisc;
+    gwDisc["name"] = "Forwarded MQTT";
+    gwDisc["uniq_id"] = gwId + "_fwd_mqtt";
+    gwDisc["stat_t"] = gwStateTopic;
+    gwDisc["val_tpl"] = "{{ value_json.fwd_mqtt }}";
+    gwDisc["stat_cla"] = "total_increasing";
+    JsonObject gdev = gwDisc["dev"].to<JsonObject>();
+    JsonArray gids = gdev["ids"].to<JsonArray>();
+    gids.add(gwId);
+    gdev["name"] = _cfg.nodeName[0] ? _cfg.nodeName : "UniversalMesh Gateway";
+    gdev["mf"] = "UniversalMesh";
+    gdev["mdl"] = "WTW Gateway / Coordinator";
+    gdev["sw"] = UM_VERSION;
+    String gwDiscStr;
+    serializeJson(gwDisc, gwDiscStr);
+    _mqtt.publish(("homeassistant/sensor/" + gwId + "_fwd_mqtt/config").c_str(), gwDiscStr.c_str(), true);
+    String initState = "{\"fwd_mqtt\":" + String((unsigned long)_forwardedMqtt) +
+                       ",\"clients\":" + String((unsigned)_mesh.clientDirectory().count()) + "}";
+    _mqtt.publish(gwStateTopic.c_str(), initState.c_str(), true);
   } else {
     unsigned long nextMs = _mqttBackoffMs * 2UL;
     if (nextMs > 300000UL) nextMs = 300000UL; // Cap exponential backoff at 5 minutes
@@ -203,11 +234,14 @@ void UniversalMeshCoordinator::meshV2CallbackWrapper(const MeshPacketV2* packet,
 }
 
 bool UniversalMeshCoordinator::publishToChannelEndpoint(int slot, const char* macStr, uint8_t appId,
-                                                        const char* fallbackTopic, const char* payload) {
+                                                        const char* fallbackTopic, const char* payload,
+                                                        String* outPublishedTopic) {
   if (_cfg.standaloneCoordinator) return false;
+  if (_cfg.mqttChannelSlot >= 0 && slot != _cfg.mqttChannelSlot) return false;
   const char* ep = (slot >= 0 && slot < UM_MAX_CHANNELS) ? _cfg.channels[slot].mqttEndpoint : "";
   if (!ep || ep[0] == '\0') {
     if (_mqttEnabled && _mqtt.connected()) {
+      if (outPublishedTopic) *outPublishedTopic = fallbackTopic;
       return _mqtt.publish(fallbackTopic, payload);
     }
     return false;
@@ -228,7 +262,9 @@ bool UniversalMeshCoordinator::publishToChannelEndpoint(int slot, const char* ma
     uint16_t port = (uint16_t)portStr.toInt();
     if (port == 0) port = 1883;
     String topicPrefix = (slashIdx > 0 && slashIdx + 1 < (int)epStr.length()) ? epStr.substring(slashIdx + 1) : String(fallbackTopic);
+    while (topicPrefix.endsWith("/")) topicPrefix.remove(topicPrefix.length() - 1);
     String fullTopic = topicPrefix + "/" + String(macStr) + "/" + String(appId);
+    if (outPublishedTopic) *outPublishedTopic = fullTopic;
 
     if (_mqttEnabled && _mqtt.connected() && host == _brokerIp && port == _brokerPort) {
       return _mqtt.publish(fullTopic.c_str(), payload);
@@ -240,7 +276,7 @@ bool UniversalMeshCoordinator::publishToChannelEndpoint(int slot, const char* ma
 #endif
     PubSubClient tmpMqtt(tmpClient);
     tmpMqtt.setServer(host.c_str(), port);
-    tmpMqtt.setBufferSize(256);
+    tmpMqtt.setBufferSize(1024);
     tmpMqtt.setSocketTimeout(2);
     String cid = "UMCh-" + String(slot) + "-" + String(random(0xffff), HEX);
     bool connected = (_mqttUser.length() > 0)
@@ -259,9 +295,138 @@ bool UniversalMeshCoordinator::publishToChannelEndpoint(int slot, const char* ma
     String fullTopic = epStr;
     while (fullTopic.endsWith("/")) fullTopic.remove(fullTopic.length() - 1);
     fullTopic += "/" + String(macStr) + "/" + String(appId);
+    if (outPublishedTopic) *outPublishedTopic = fullTopic;
     return _mqtt.publish(fullTopic.c_str(), payload);
   }
   return false;
+}
+
+void UniversalMeshCoordinator::clearHaDiscoveryCache() {
+  memset(_haDiscCache, 0, sizeof(_haDiscCache));
+  _haDiscWriteIdx = 0;
+}
+
+void UniversalMeshCoordinator::publishHaDiscoveryIfNeeded(const char* macStr, const char* stateTopic,
+                                                          const char* jsonPayload) {
+  if (!_mqttEnabled || !_mqtt.connected() || !macStr || !stateTopic || !jsonPayload) return;
+  if (jsonPayload[0] != '{') return;
+
+  JsonDocument doc;
+  if (deserializeJson(doc, jsonPayload) || !doc.is<JsonObject>()) return;
+  JsonObject obj = doc.as<JsonObject>();
+
+  // Compute lightweight FNV-1a hash of numeric/boolean key names so discovery publishes once per sensor schema
+  uint32_t fieldHash = 2166136261UL;
+  size_t sensorFields = 0;
+  for (JsonPair kv : obj) {
+    const char* k = kv.key().c_str();
+    if (!k || !k[0] || strcmp(k, "ts") == 0) continue;
+    if (!kv.value().is<float>() && !kv.value().is<long>() && !kv.value().is<int>() && !kv.value().is<bool>()) continue;
+    for (const char* p = k; *p; p++) {
+      fieldHash ^= (uint8_t)(*p);
+      fieldHash *= 16777619UL;
+    }
+    fieldHash ^= 0xFF;
+    sensorFields++;
+  }
+  if (sensorFields == 0) return;
+
+  for (size_t i = 0; i < HA_DISC_CACHE_SIZE; i++) {
+    if (_haDiscCache[i].valid && strcmp(_haDiscCache[i].macStr, macStr) == 0 && _haDiscCache[i].fieldHash == fieldHash) {
+      return; // Already published HA Discovery for this sensor + field schema
+    }
+  }
+
+  const char* nodeLabel = obj["node"].is<const char*>() ? obj["node"].as<const char*>() : nullptr;
+  const char* roleLabel = obj["role"].is<const char*>() ? obj["role"].as<const char*>() : "UniversalMesh Sensor";
+  String devName = (nodeLabel && nodeLabel[0]) ? String(nodeLabel) : ("UM-" + String(macStr + 6));
+  String devId = "um_" + String(macStr);
+
+  char gwMacStr[13];
+  const uint8_t* gwMac = _mesh.localMac();
+  snprintf(gwMacStr, sizeof(gwMacStr), "%02X%02X%02X%02X%02X%02X",
+           gwMac[0], gwMac[1], gwMac[2], gwMac[3], gwMac[4], gwMac[5]);
+
+  for (JsonPair kv : obj) {
+    const char* key = kv.key().c_str();
+    if (!key || !key[0] || strcmp(key, "ts") == 0) continue;
+    bool isNum = kv.value().is<float>() || kv.value().is<long>() || kv.value().is<int>();
+    bool isBool = kv.value().is<bool>();
+    if (!isNum && !isBool) continue;
+
+    // Sanitize key for unique_id / discovery topic
+    String safeKey;
+    for (const char* p = key; *p; p++) {
+      char c = *p;
+      if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+        safeKey += (char)tolower(c);
+      } else {
+        safeKey += '_';
+      }
+    }
+
+    const char* devClass = nullptr;
+    const char* unit = nullptr;
+    const char* stateClass = "measurement";
+    if (safeKey.indexOf("temp") >= 0) {
+      devClass = "temperature"; unit = "°C";
+    } else if (safeKey == "hum" || safeKey.indexOf("humid") >= 0) {
+      devClass = "humidity"; unit = "%";
+    } else if (safeKey == "rssi") {
+      devClass = "signal_strength"; unit = "dBm";
+    } else if (safeKey == "batt" || safeKey.indexOf("battery") >= 0) {
+      devClass = "battery"; unit = "%";
+    } else if (safeKey == "volt" || safeKey.indexOf("voltage") >= 0) {
+      devClass = "voltage"; unit = "V";
+    } else if (safeKey == "press" || safeKey.indexOf("pressure") >= 0) {
+      devClass = "pressure"; unit = "hPa";
+    } else if (safeKey == "bri" || safeKey.indexOf("bright") >= 0) {
+      unit = "%";
+    } else if (safeKey == "uptime") {
+      devClass = "duration"; unit = "s"; stateClass = "total_increasing";
+    } else if (safeKey == "heap") {
+      unit = "B";
+    }
+
+    JsonDocument cfgDoc;
+    String uid = devId + "_" + safeKey;
+    cfgDoc["name"] = safeKey;
+    cfgDoc["uniq_id"] = uid;
+    cfgDoc["stat_t"] = stateTopic;
+    cfgDoc["val_tpl"] = String("{{ value_json.") + key + " }}";
+    if (devClass) cfgDoc["dev_cla"] = devClass;
+    if (unit) cfgDoc["unit_of_meas"] = unit;
+    if (isNum && stateClass) cfgDoc["stat_cla"] = stateClass;
+
+    JsonObject dev = cfgDoc["dev"].to<JsonObject>();
+    JsonArray ids = dev["ids"].to<JsonArray>();
+    ids.add(devId);
+    dev["name"] = devName;
+    dev["mf"] = "UniversalMesh";
+    dev["mdl"] = roleLabel;
+    dev["via_device"] = String("um_") + gwMacStr;
+
+    String discTopic = "homeassistant/sensor/" + uid + "/config";
+    String discPayload;
+    serializeJson(cfgDoc, discPayload);
+    _mqtt.publish(discTopic.c_str(), discPayload.c_str(), true); // retained!
+  }
+
+  // Record in cache
+  size_t slotIdx = _haDiscWriteIdx % HA_DISC_CACHE_SIZE;
+  for (size_t i = 0; i < HA_DISC_CACHE_SIZE; i++) {
+    if (_haDiscCache[i].valid && strcmp(_haDiscCache[i].macStr, macStr) == 0) {
+      slotIdx = i;
+      break;
+    }
+  }
+  if (!_haDiscCache[slotIdx].valid) _haDiscWriteIdx++;
+  strncpy(_haDiscCache[slotIdx].macStr, macStr, sizeof(_haDiscCache[slotIdx].macStr) - 1);
+  _haDiscCache[slotIdx].macStr[sizeof(_haDiscCache[slotIdx].macStr) - 1] = '\0';
+  _haDiscCache[slotIdx].fieldHash = fieldHash;
+  _haDiscCache[slotIdx].valid = true;
+  UM_DEBUG_PRINTF("[HA-DISC] Published Home Assistant MQTT Discovery for %s (%s, %u entities)\n",
+                  devName.c_str(), macStr, (unsigned)sensorFields);
 }
 
 void UniversalMeshCoordinator::handleMeshV2Message(const MeshPacketV2* packet,
@@ -316,9 +481,18 @@ void UniversalMeshCoordinator::handleMeshV2Message(const MeshPacketV2* packet,
                     origShort, tgtShort, macStr, textPayload.c_str());
   }
 
-  if (publishToChannelEndpoint(slot, macStr, packet->appId, fallbackTopic.c_str(), textPayload.c_str())) {
+  String publishedTopic;
+  uint8_t pktFlags = umGetFlags(packet->versionFlags);
+  if (!UMConfig::isMqttV2PublishAllowed(_cfg, slot, pktFlags, isEmergency112)) {
+    if (!_cfg.standaloneCoordinator) {
+      _blockedMqtt++;
+      UM_DEBUG_PRINTF("[MQTT-FILTER] Blocked slot=%d ch=%s flags=0x%02X (bound slot=%d)\n",
+                      slot, chName, (unsigned)pktFlags, (int)_cfg.mqttChannelSlot);
+    }
+  } else if (publishToChannelEndpoint(slot, macStr, packet->appId, fallbackTopic.c_str(), textPayload.c_str(), &publishedTopic)) {
     _forwardedMqtt++;
     snprintf(_lastMqttStatus, sizeof(_lastMqttStatus), "Pub %s %02X:%02X", chName, packet->srcMac[4], packet->srcMac[5]);
+    publishHaDiscoveryIfNeeded(macStr, publishedTopic.c_str(), textPayload.c_str());
   }
 
   if (_v2Observer) {
@@ -344,7 +518,9 @@ void UniversalMeshCoordinator::handleMeshMessage(MeshPacket* packet, uint8_t* se
     String textPayload(safePayload);
     injectTimestamp(textPayload);
 
-    if (_mqttEnabled && _mqtt.connected()) {
+    if (!UMConfig::isMqttV1PublishAllowed(_cfg)) {
+      if (!_cfg.standaloneCoordinator) _blockedMqtt++;
+    } else if (_mqttEnabled && _mqtt.connected()) {
       if (_mqtt.publish(topic.c_str(), textPayload.c_str())) {
         _forwardedMqtt++;
         snprintf(_lastMqttStatus, sizeof(_lastMqttStatus), "Pub %02X:%02X", packet->srcMac[4], packet->srcMac[5]);
@@ -370,7 +546,9 @@ void UniversalMeshCoordinator::handleMeshMessage(MeshPacket* packet, uint8_t* se
       String textPayload(safePayload);
       injectTimestamp(textPayload);
 
-      if (_mqttEnabled && _mqtt.connected()) {
+      if (!UMConfig::isMqttV1PublishAllowed(_cfg)) {
+        if (!_cfg.standaloneCoordinator) _blockedMqtt++;
+      } else if (_mqttEnabled && _mqtt.connected()) {
         if (_mqtt.publish(topic.c_str(), textPayload.c_str())) {
           _forwardedMqtt++;
           snprintf(_lastMqttStatus, sizeof(_lastMqttStatus), "Sec %02X:%02X", packet->srcMac[4], packet->srcMac[5]);
@@ -385,7 +563,9 @@ void UniversalMeshCoordinator::handleMeshMessage(MeshPacket* packet, uint8_t* se
     String topic = "mesh/paranoid/" + String(macStr) + "/" + String(packet->appId);
     String hexPayload = bytesToHex(packet->payload, packet->payloadLen);
 
-    if (_mqttEnabled && _mqtt.connected()) {
+    if (!UMConfig::isMqttV1PublishAllowed(_cfg)) {
+      if (!_cfg.standaloneCoordinator) _blockedMqtt++;
+    } else if (_mqttEnabled && _mqtt.connected()) {
       if (_mqtt.publish(topic.c_str(), hexPayload.c_str())) {
         _forwardedMqtt++;
         snprintf(_lastMqttStatus, sizeof(_lastMqttStatus), "E2E %02X:%02X", packet->srcMac[4], packet->srcMac[5]);

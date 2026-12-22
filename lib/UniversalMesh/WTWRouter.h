@@ -72,7 +72,8 @@ class WTWRouter {
     void setWijkDirectory(const WijkDirectory* wijkDir) { _wijkDir = wijkDir; }
     void setClusterDirectory(const ClusterDirectory* clusterDir) { _clusterDir = clusterDir; }
 
-    bool routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool forceEscalation = false);
+    bool routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs,
+                          bool forceEscalation = false, bool isRoamingOpaque = false);
     bool routeLoRaToLocal(const MeshPacketV2& pkt, uint32_t nowMs, bool rxFromHam = false);
 
     PriorityPacketQueue& loraTxQueue() { return _loraTxQueue; }

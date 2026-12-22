@@ -12,6 +12,9 @@
   #include <WiFi.h>
   #include <WebServer.h>
   #include <DNSServer.h>
+  #include <ESPmDNS.h>
+  #include <ArduinoJson.h>
+  #include "UMOta.h"
   #if !defined(UM_NO_OTA)
     #include <Update.h>
     #include <esp_ota_ops.h>
@@ -30,8 +33,10 @@ struct UMWebStatusSnapshot {
   uint32_t    txCount;
   uint32_t    fwdMeshCount;
   uint32_t    fwdMqttCount;
+  uint32_t    blockedMqttCount;
   uint32_t    fwdLoRaCount;
   uint32_t    clusterBridgedCount;
+  uint32_t    roamingForwardedCount;
   uint32_t    loraTxCount;
   uint32_t    loraRxCount;
   int16_t     lastLoRaRssi;
@@ -70,6 +75,12 @@ using UMWebPageGetHandler      = const char* (*)(const uint8_t wijkMac[6], uint3
 using UMWebAdminHandler        = int (*)(const uint8_t wijkMac[6], uint8_t op);
 // Screenshot of the device's own screen: writes a complete BMP file to out (false = nothing written)
 using UMWebScreenshotHandler   = bool (*)(Print& out);
+using UMWebOtaTriggerHandler   = bool (*)(const uint8_t targetSensorMac[6],
+                                          uint8_t op,
+                                          const char* hwTarget,
+                                          const char* url,
+                                          const char* fwSha256Hex,
+                                          const uint8_t targetWijkMac[6]);
 
 /**
  * @brief Lightweight, zero-CDN Tabbed Web-UI & Captive Portal:
@@ -109,6 +120,7 @@ class UMWebConfig {
     void setAdminHandler(UMWebAdminHandler handler) { _adminHandler = handler; }
     // Set: GET /screen.bmp (web password) returns what the device's screen shows, and the status page links it
     void setScreenshotHandler(UMWebScreenshotHandler handler) { _screenshotHandler = handler; }
+    void setOtaTriggerHandler(UMWebOtaTriggerHandler handler) { _otaTriggerHandler = handler; }
     void setLocalMac(const uint8_t mac[6]) { umMacCopy(_localMac, mac); }
     void setRuntimeRole(uint8_t role) { _runtimeRole = role; _runtimeRoleSet = true; }
 
@@ -152,6 +164,7 @@ class UMWebConfig {
     UMWebPageGetHandler      _pageGetHandler = nullptr;
     UMWebAdminHandler        _adminHandler = nullptr;
     UMWebScreenshotHandler   _screenshotHandler = nullptr;
+    UMWebOtaTriggerHandler   _otaTriggerHandler = nullptr;
     const WijkDirectory*     _wijkDir;
     const WijkDirectory*     _localWijkDir;
     const ClientDirectory*   _clientDir;
@@ -194,6 +207,10 @@ class UMWebConfig {
     void handleSave();
     void handleReset();
     void handleReboot();
+    void handleApiConfigGet();
+    void handleApiConfigPost();
+    void handleApiTelemetryOverview();
+    void handleApiMeshOta();
 #if !defined(UM_NO_OTA)
     void handleOtaUpload();
     void handleOtaComplete();

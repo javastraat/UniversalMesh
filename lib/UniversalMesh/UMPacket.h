@@ -50,6 +50,9 @@
 #define UM_PAYLOAD_WIJK_ADMIN           0x29
 // ESP-NOW Cluster peer discovery & cross-band route sharing (local ESP-NOW only)
 #define UM_PAYLOAD_CLUSTER_SYNC         0x2A
+// UniversalMesh OTA Protocol Stack (authenticated Wijk / Home Channel Slot 2 only)
+#define UM_PAYLOAD_OTA_CMD              0x2B
+#define UM_PAYLOAD_OTA_STATUS           0x2C
 
 // --- V2 HEADER FLAGS (4-bit mask) ---
 #define UM_FLAG_NONE               0x00

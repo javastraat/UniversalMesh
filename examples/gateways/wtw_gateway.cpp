@@ -62,6 +62,7 @@ static void fillGatewayWebStatus(UMWebStatusSnapshot* out) {
   out->txCount           = ms.txPackets;
   out->fwdMeshCount      = ms.forwardedMesh;
   out->fwdMqttCount      = gateway.forwardedMqtt();
+  out->blockedMqttCount  = gateway.blockedMqtt();
 #if defined(UM_PLUGIN_LORA_EX)
   out->fwdLoRaCount      = gateway.mesh().wtwRouter().stats().forwardedToLoRa;
   out->clusterBridgedCount = ms.clusterBridged + gateway.mesh().wtwRouter().stats().clusterBridged;
@@ -69,6 +70,7 @@ static void fillGatewayWebStatus(UMWebStatusSnapshot* out) {
   out->fwdLoRaCount      = 0;
   out->clusterBridgedCount = ms.clusterBridged;
 #endif
+  out->roamingForwardedCount = ms.roamingForwarded;
   out->loraTxCount       = ms.loraTxPackets;
   out->loraRxCount       = ms.loraRxPackets;
   out->lastLoRaRssi      = ms.lastLoRaRssi;
@@ -113,6 +115,12 @@ static bool d1lChatSend(const char* channel, const uint8_t targetWijk[6], const 
 
 static bool handleGatewayDiscover() {
   return gateway.mesh().triggerWijkDiscovery();
+}
+
+static bool handleGatewayOtaTrigger(const uint8_t targetSensorMac[6], uint8_t op,
+                                    const char* hwTarget, const char* url,
+                                    const char* fwSha256Hex, const uint8_t targetWijkMac[6]) {
+  return gateway.mesh().sendOtaCommand(targetSensorMac, op, hwTarget, url, fwSha256Hex, targetWijkMac);
 }
 
 static void onGatewayV2Rx(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, bool is112, const uint8_t* senderMac) {
@@ -209,6 +217,7 @@ void setup() {
   webConfig.setClientDirectory(&gateway.mesh().clientDirectory());
   webConfig.setClusterDirectory(&gateway.mesh().clusterDirectory());
   webConfig.setDiscoverHandler(handleGatewayDiscover);
+  webConfig.setOtaTriggerHandler(handleGatewayOtaTrigger);
   webConfig.setPageHandlers(
       [](const uint8_t wijkMac[6]) { return gateway.mesh().requestWijkPage(wijkMac); },
       [](const uint8_t wijkMac[6], uint32_t* ageMs) { return gateway.mesh().wijkPage(wijkMac, ageMs); });
@@ -260,6 +269,8 @@ void setup() {
     mqttPass = umConfig.data().mqttPass;
   } else if (strcmp(MQTT_BROKER, "MQTT BROKER IP HERE") != 0 && MQTT_BROKER[0] != '\0') {
     mqttHost = MQTT_BROKER;
+    if (umConfig.data().mqttUser[0] != '\0') mqttUser = umConfig.data().mqttUser;
+    if (umConfig.data().mqttPass[0] != '\0') mqttPass = umConfig.data().mqttPass;
   }
 
   if (hasWifiCreds) {

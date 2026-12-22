@@ -1,0 +1,19 @@
+services:
+  universalmesh-console:
+    build: .
+    container_name: universalmesh-console
+    # host network enables mDNS (_universalmesh._tcp) auto-discovery on Linux
+    # On macOS/Windows Docker Desktop, comment out network_mode and uncomment ports below.
+    network_mode: host
+    # ports:
+    #   - "8090:8090"
+    environment:
+      - PORT=8090
+      - DATA_DIR=/data
+      # Optional: fixed Console secret key (if unset, auto-generated in ./data/.console_secret)
+      # - CONSOLE_SECRET=change-me-to-a-strong-secret
+      # Optional: public/LAN base URL that sensors can reach for HTTP Pull OTA (auto-detected if empty)
+      # - PUBLIC_BASE_URL=http://192.168.1.50:8090
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

@@ -4,6 +4,7 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <PubSubClient.h>
+#include <ArduinoJson.h>
 #include "UniversalMesh.h"
 
 class UniversalMeshCoordinator {
@@ -36,6 +37,7 @@ class UniversalMeshCoordinator {
     bool isMqttConnected() { return _mqttEnabled && _mqtt.connected(); }
     bool isMqttEnabled() const { return _mqttEnabled; }
     uint32_t forwardedMqtt() const { return _forwardedMqtt; }
+    uint32_t blockedMqtt() const { return _blockedMqtt; }
     const char* lastMqttStatus() const { return _lastMqttStatus; }
 
   private:
@@ -49,13 +51,26 @@ class UniversalMeshCoordinator {
     bool    _meshKeySet;
     bool    _mqttEnabled;
     uint32_t _forwardedMqtt;
+    uint32_t _blockedMqtt;
     char     _lastMqttStatus[32];
 
     String bytesToHex(const uint8_t* data, uint8_t len);
     bool decryptPayload(MeshPacket* packet, uint8_t* output, uint8_t* outputLen);
     void injectTimestamp(String& payload);
     bool publishToChannelEndpoint(int slot, const char* macStr, uint8_t appId,
-                                  const char* fallbackTopic, const char* payload);
+                                  const char* fallbackTopic, const char* payload,
+                                  String* outPublishedTopic = nullptr);
+    void publishHaDiscoveryIfNeeded(const char* macStr, const char* stateTopic, const char* jsonPayload);
+    void clearHaDiscoveryCache();
+
+    static const size_t HA_DISC_CACHE_SIZE = 24;
+    struct HaDiscEntry {
+      char macStr[13];
+      uint32_t fieldHash;
+      bool valid;
+    };
+    HaDiscEntry _haDiscCache[HA_DISC_CACHE_SIZE];
+    size_t      _haDiscWriteIdx;
 
     String   _brokerIp;
     uint16_t _brokerPort;

@@ -2,7 +2,8 @@
 
 > *Imagined by a human, created by AI — built with **Gemini** & **Antigravity**.*
 
-## Need a GUI, Web Flasher, or Library Integration Guide?
+## Need a GUI, Fleet Console, Web Flasher, or Library Integration Guide?
+* **PC / Docker Fleet Console (with OpenStreetMap, Config Sync & OTA Rollouts):** [tools/console/README.md](tools/console/README.md)
 * **One-Click GitHub Web Flasher (Chrome / Edge USB):** https://johestephan.github.io/UniversalMesh/
 * **Using UniversalMesh as a Library (with ESP32 Display Example):** [docs/USING_AS_LIBRARY.md](docs/USING_AS_LIBRARY.md)
 * **More examples & GUI (LilyGO, ESP32, ESP8266, etc.):** https://github.com/javastraat/UniversalMesh-Gui
@@ -40,13 +41,28 @@ Just like dialing a telephone number:
 
 ## 🚀 Key Features in `v2.0.0-beta.5`
 
+* **Dedicated Wijk / Home Channel (Slot 3), Home-Channel MQTT Lock & Home Assistant Auto-Discovery:**
+  * **Slot 3 — Wijk / Home Channel:** Dedicated owner channel with its own `(name, salt, key, mqttEndpoint)` isolated from shared Custom Slots 4–5. Sensors use it by default via `mesh.sendHome(...)`.
+  * **Anti-Flood MQTT Channel Binding:** MQTT publishing defaults strictly to the encrypted + HMAC-authenticated **Wijk / Home Channel** (`mqttChannelSlot = 2`), blocking open Public `1`, `112`, unencrypted `433 MHz` HAM, and legacy v1 frames from polluting your broker. Supports 64-character Home Assistant MQTT usernames & passwords, exponential reconnect backoff (`5s -> 300s`), and opt-in **Standalone Coordinator (No MQTT)** mode.
+  * **Automatic Home Assistant MQTT Discovery:** `UniversalMeshCoordinator` automatically publishes retained `homeassistant/sensor/.../config` discovery payloads (with inferred `device_class` & units like `°C`, `%`, `dBm`, `s`, `B`) for the Gateway and every authenticated JSON sensor reporting on your Wijk Channel.
+* **Drop-in-the-Wild `868 MHz` Sensor Roaming (`ownerWijkMac`, `allowRoaming`):**
+  * Configure a sensor with your **Home Wijk MAC (`ownerWijkMac`)** and **Wijk / Home Channel** key, then drop it anywhere near another `868 MHz` Coordinator.
+  * With **`allowRoaming` ON** (default, toggleable by each Wijk owner in `/config`), foreign `868 MHz` Coordinators perform per-client rate-limited opaque encrypted passthrough (strictly disabled on `433 MHz` HAM) without ever decrypting the payload or touching their own MQTT/chat. Your Home Wijk decrypts, publishes to your MQTT, and tracks each roaming sensor's current visiting Wijk (`viaWijkMac`) for two-way replies and OTA triggers.
+* **UniversalMesh OTA Protocol Stack (`UMOta.h`, `UMHttpOta.h` — Creator's Choice):**
+  * Single-packet replay-protected `UM_PAYLOAD_OTA_CMD` (`0x2B`) + `UM_PAYLOAD_OTA_STATUS` (`0x2C`) over the authenticated **Wijk / Home Channel**, carrying `{ op, counter, hwTarget, fwSha256[32], url }` — works both locally and across `868 MHz` roaming Wijks.
+  * Firmware creators keep full control via `mesh.setHardwareTarget(hwTarget, fwVersion)` + `mesh.onOtaRequest(cb)`, or opt into one-line SHA-256 verified Wi-Fi HTTP Pull OTA with ESP-IDF automatic rollback via `UMHttpOta::pullAndFlash()`.
+* **PC / Docker / Node.js Fleet Console (`tools/console/`) with OpenStreetMap & Opt-In Community Telemetry:**
+  * Auto-discovers Coordinators on LAN via mDNS (`_universalmesh._tcp`), manages configs via `GET/POST /api/config`, syncs Wijk Channel profiles, hosts `.bin` firmware with HMAC-signed download URLs, flashes Coordinators (`/ota`), and triggers Wijk-Channel Sensor OTA rollouts (`/api/mesh/ota`).
+  * Built-in **Leaflet OpenStreetMap** topology map plotting managed & seen Wijks/Repeaters by GPS coordinates with live radio link lines and RSSI tooltips.
+  * Protected by a `CONSOLE_SECRET` access key (5-attempt lockout, `HttpOnly` session cookie, AES-256-GCM encrypted stored Coordinator passwords) and styled with the **Verdant-Nocturne** UI (right-side collapsible menu + High Contrast visual-aid slider).
+  * **Community Telemetry Overview (Opt-In, OFF by default):** Standardized non-private `um-wijk-overview-v1` JSON (`/api/telemetry/overview`) for future central map/database reporting — shares only Wijk metadata & neighbor links, never private payloads or keys.
 * **SenseCAP Indicator D1L Touch Gateway & SenseCAP Solar P1 nRF52 Repeater (PR #8 & PR #9):**
   * **SenseCAP Indicator D1L (`sensecap_d1l_wtw_868`):** Standalone 4" 480×480 RGB touch gateway (Status grid, Wijks & ring-gauge telemetry, Chat with on-screen keyboard, 112 hold-to-send, Settings, `/screen.bmp` screenshot).
   * **SenseCAP Solar P1 (`sensecap_p1_repeater_868`):** Low-power nRF52840 + Wio-SX1262 solar LoRa-only WTW repeater (`MESH_WTW_REPEATER = 3`) with Wijk Status Pages (`0x27`/`0x28`) and HMAC-signed remote Reboot / BLE-DFU (`0x29`).
   * **SX1262 Full TX Power (`140 mA` OCP) + RX Boosted Gain** (SX1262 & LR1121) and **`bootCount`-aware `SeenMessageCache`** across all boards.
 * **ESP-NOW Cluster Mode (433 MHz ↔ 868 MHz ↔ MQTT) & Local Coordinator Fallback (`ClusterDirectory`, `UMWebConfig`):**
   * **MQTT-First Architecture:** Goal #1 is reliable delivery of sensor and mesh data to Network MQTT. Dedicated ESP-NOW-only Coordinators (`esp_coordinator` / `esp_coordinator_c6`) bridge local 2.4 GHz ESP-NOW traffic to MQTT, and automatically join any co-located 433 MHz / 868 MHz LoRa gateways over ESP-NOW.
-  * **Cross-Band & Multi-Gateway Clustering:** Co-located gateways with **Cluster Mode ON** (default) and matching **Cluster Name** (default `"default"`) discover each other every 30s (`0x27`), exchange remote Wijk routes, and bridge 433 MHz ↔ 868 MHz ↔ MQTT over ESP-NOW (while strictly blocking private encrypted channels from 433 MHz HAM).
+  * **Cross-Band & Multi-Gateway Clustering:** Co-located gateways with **Cluster Mode ON** (default) and matching **Cluster Name** (default `"default"`) discover each other every 30s (`0x2A`), exchange remote Wijk routes, and bridge 433 MHz ↔ 868 MHz ↔ MQTT over ESP-NOW (while strictly blocking private encrypted channels from 433 MHz HAM).
   * **Runtime Controls:** Disable **Cluster Mode** in `/config` for strict isolated Wijk operation, or disable **LoRa WTW Radio** on any LoRa board to fall back cleanly to a local ESP-NOW ↔ MQTT Coordinator.
 * **Hardened `lowsecc` Security & Frozen v2 Wire Format (`UMCrypto`, `UMConfig`, `SECURITY.md`):**
   * **Encrypt-then-MAC (`HMAC-SHA256`):** Every `MeshPacketV2` carries an 8-byte truncated HMAC-SHA256 MIC (`mic[8]`) verified in constant time before deduplication or relaying, while keeping mutable routing fields (`nextHopWijkMac`, `hops`, `ttl`) outside the MAC so multi-hop 868 MHz LoRa relays preserve sender authenticity.
@@ -98,7 +114,7 @@ Every v2 packet fits within both the 250-byte ESP-NOW limit (**240 bytes**) and 
 | `targetWijkMac` | 6 | Final Destination Wijk Prefix MAC (`00..00` = local Wijk only, `FF..FF` = all Wijks / `112`). |
 | `nextHopWijkMac` | 6 | Designated Next-Hop Wijk MAC over LoRa (`= targetWijkMac` for direct delivery, intermediate Wijk for 2–3 hops, `FF..FF` for flood/112). |
 | `hops` | 1 | Upper 4 bits: `HopCount`. Lower 4 bits: `MaxHops` (1–7). |
-| `payloadType` | 1 | `0x01` JSON, `0x03` Chat, `0x0F` Emergency Text, `0x10` Biometric 112, `0x21`/`0x22` Wijk Discovery (+2-hop neighbors), `0x23`/`0x24` Client Registration, `0x25`/`0x26` Local Wijk Scan. |
+| `payloadType` | 1 | `0x01` JSON, `0x03` Chat, `0x0F` Emergency Text, `0x10` Biometric 112, `0x21`/`0x22` Wijk Discovery (+2-hop neighbors), `0x23`/`0x24` Client Registration, `0x25`/`0x26` Local Wijk Scan, `0x27`/`0x28` Wijk Status Pages, `0x29` Signed Repeater Admin, `0x2A` Cluster Sync, `0x2B`/`0x2C` Wijk-Channel OTA Command & Status ACK. |
 | `ttl` | 1 | Local ESP-NOW relay hop limit. |
 | `srcMac` | 6 | Originating Client/Node hardware MAC. |
 | `destMac` | 6 | Destination Client MAC (`FF..FF` = Coordinator / all clients in target Wijk). |
@@ -117,8 +133,9 @@ Every v2 packet fits within both the 250-byte ESP-NOW limit (**240 bytes**) and 
 4. Build and flash using the modular PlatformIO environments in `ini/`.
 
 ### Directory Layout
-* `lib/UniversalMesh/` — Core HAL (`ITransport`, `EspNowTransport`), `UMPacket.h`, `SeenMessageCache`, `UMCrypto`, `PriorityPacketQueue`, `UMConfig`, `UMWebConfig`, `UMStatusDisplay`, `WijkDirectory`, `ClientDirectory`, `LoRaTransport`, `WTWRouter`, `LoRaTaskRunner`, `CompanionProtocol`.
-* `lib/UniversalMeshCoordinator/` — MQTT/Wi-Fi + per-channel endpoint + WTW LoRa gateway coordinator extension.
+* `lib/UniversalMesh/` — Core HAL (`ITransport`, `EspNowTransport`), `UMPacket.h`, `SeenMessageCache`, `EmergencyGuard`, `UMCrypto`, `UMAdmin.h`, `UMOta.h`, `UMHttpOta.h`, `PriorityPacketQueue`, `UMConfig`, `UMWebConfig`, `UMStatusDisplay`, `UMD1LDisplay`, `WijkDirectory`, `ClientDirectory`, `ClusterDirectory`, `LoRaTransport`, `WTWRouter`, `LoRaTaskRunner`, `CompanionProtocol`.
+* `lib/UniversalMeshCoordinator/` — MQTT/Wi-Fi + Wijk-Channel MQTT filter + Home Assistant MQTT Auto-Discovery + WTW LoRa gateway coordinator extension.
+* `tools/console/` — PC / Docker / Node.js Fleet Console with OpenStreetMap topology viewer, mDNS discovery, Coordinator config sync, OTA manager, and opt-in Community Telemetry overview.
 * `examples/gateways/wtw_gateway.cpp` — Wijk-to-Wijk LoRaEx Gateway (TTGO LoRa32 V2.1 / Heltec V2 & V3) with OLED & Web-UI.
 * `examples/coordinators/coordinator_v2.cpp` — v2 ESP-NOW ↔ MQTT Coordinator with Web-UI & OLED/TFT.
 * `examples/clients/client_web_chat.cpp` — ESP32 / ESP32-C6 Web Chat Client with auto Wijk registration & telephone prefix dialer.
@@ -131,8 +148,13 @@ Every v2 packet fits within both the 250-byte ESP-NOW limit (**240 bytes**) and 
 ## 🛠 Build, Flash & Test
 
 ```bash
-# Run native C++ unit tests (Packet v2, lowsecc, Queue, Config, WTWRouter, WijkDirectory, ClientDirectory, Companion)
+# Run native C++ unit tests (19 tests: Packet v2, lowsecc, Queue, Config, WTWRouter, Roaming, OTA, EmergencyGuard, Companion)
 pio test -e native
+
+# Start PC / Docker Fleet Console (OpenStreetMap + Config Sync + OTA Rollouts)
+cd tools/console && docker compose up -d --build
+# or locally with Node.js 18+:
+cd tools/console && npm install && npm start
 
 # TTGO LoRa32 V2.1 Wijk-to-Wijk Gateway (433 MHz HAM_MODE or 868 MHz ISM, OLED 21/22, Strict LoRa WTW)
 pio run -e ttgo_wtw_433_ham -t upload

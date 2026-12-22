@@ -44,8 +44,10 @@ static void fillWebStatus(UMWebStatusSnapshot* out) {
   out->txCount           = ms.txPackets;
   out->fwdMeshCount      = ms.forwardedMesh;
   out->fwdMqttCount      = bridge.forwardedMqtt();
+  out->blockedMqttCount  = bridge.blockedMqtt();
   out->fwdLoRaCount      = 0;
   out->clusterBridgedCount = ms.clusterBridged;
+  out->roamingForwardedCount = ms.roamingForwarded;
   out->emergency112Count = ms.emergency112;
   out->lastEvent         = ms.lastEvent;
   out->lastPublicMsg     = ms.lastPublicMsg;
@@ -73,6 +75,12 @@ static bool handleWebChatSend(const char* channelId,
 
 static bool handleWebDiscover() {
   return bridge.mesh().triggerWijkDiscovery();
+}
+
+static bool handleWebOtaTrigger(const uint8_t targetSensorMac[6], uint8_t op,
+                                const char* hwTarget, const char* url,
+                                const char* fwSha256Hex, const uint8_t targetWijkMac[6]) {
+  return bridge.mesh().sendOtaCommand(targetSensorMac, op, hwTarget, url, fwSha256Hex, targetWijkMac);
 }
 
 static void onCoordV2Rx(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, bool is112, const uint8_t* senderMac) {
@@ -147,6 +155,7 @@ void setup() {
   webConfig.setClientDirectory(&bridge.mesh().clientDirectory());
   webConfig.setClusterDirectory(&bridge.mesh().clusterDirectory());
   webConfig.setDiscoverHandler(handleWebDiscover);
+  webConfig.setOtaTriggerHandler(handleWebOtaTrigger);
   bridge.onV2Message(onCoordV2Rx);
 
   if (webConfig.checkBootButtonTrigger()) {
@@ -194,6 +203,8 @@ void setup() {
     mqttPass = umConfig.data().mqttPass;
   } else if (strcmp(MQTT_BROKER, "MQTT BROKER IP HERE") != 0 && MQTT_BROKER[0] != '\0') {
     mqttHost = MQTT_BROKER;
+    if (umConfig.data().mqttUser[0] != '\0') mqttUser = umConfig.data().mqttUser;
+    if (umConfig.data().mqttPass[0] != '\0') mqttPass = umConfig.data().mqttPass;
   }
 
   bridge.configureFromConfig(umConfig.data());

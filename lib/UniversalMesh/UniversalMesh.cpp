@@ -2,12 +2,16 @@
 #include <time.h>
 #if defined(ARDUINO)
 #include <math.h>
+#if defined(ESP32)
+  #include <Preferences.h>
+#endif
 
 uint8_t UniversalMesh::_coordinatorMac[6] = {0};
 
 UniversalMesh::UniversalMesh()
   : _clusterMode(UM_DEFAULT_CLUSTER_MODE != 0),
     _loraWtwEnabled(UM_DEFAULT_LORA_WTW_ENABLED != 0),
+    _allowRoaming(UM_DEFAULT_ALLOW_ROAMING != 0),
     _ham112Relay(UM_DEFAULT_HAM_112_RELAY != 0),
     _relayEmergency112(UM_NODE_RELAY_112 != 0),
     _mqttOnline(false),
@@ -19,6 +23,10 @@ UniversalMesh::UniversalMesh()
     _longitude(UM_DEFAULT_LONGITUDE),
     _userCallback(nullptr),
     _userV2Callback(nullptr),
+    _otaRequestCallback(nullptr),
+    _otaStatusCallback(nullptr),
+    _lastOtaCounter(0),
+    _otaTxCounter(0),
     _role(MESH_NODE),
     _pongReceived(false),
     _coordinatorFound(false),
@@ -50,6 +58,7 @@ UniversalMesh::UniversalMesh()
   memset(_myMac, 0, sizeof(_myMac));
   memset(_homeWijkMac, 0, sizeof(_homeWijkMac));
   memset(_preferredWijkMac, 0, sizeof(_preferredWijkMac));
+  memset(_ownerWijkMac, 0, sizeof(_ownerWijkMac));
   memset(_homeWijkName, 0, sizeof(_homeWijkName));
   strncpy(_nodeName, UM_DEFAULT_NODE_NAME, sizeof(_nodeName) - 1);
   _nodeName[sizeof(_nodeName) - 1] = '\0';
@@ -60,6 +69,9 @@ UniversalMesh::UniversalMesh()
   memset(&_stats, 0, sizeof(_stats));
   memset(_channels, 0, sizeof(_channels));
   memset(_pages, 0, sizeof(_pages));
+  memset(_hwTarget, 0, sizeof(_hwTarget));
+  strncpy(_fwVersion, UM_VERSION, sizeof(_fwVersion) - 1);
+  _fwVersion[sizeof(_fwVersion) - 1] = '\0';
   snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "Booted");
 
   // Slot 0 = Public Channel "1", Slot 1 = Emergency Channel "112"
@@ -176,6 +188,7 @@ void UniversalMesh::configureFromConfig(const UMNodeConfig& cfg) {
   _longitude   = cfg.longitude;
   _clusterMode = cfg.clusterMode;
   _loraWtwEnabled = cfg.loraWtwEnabled;
+  _allowRoaming = cfg.allowRoaming;
   _ham112Relay = cfg.hamEmergency112Relay;
   strncpy(_clusterName, cfg.clusterName[0] ? cfg.clusterName : UM_DEFAULT_CLUSTER_NAME, sizeof(_clusterName) - 1);
   _clusterName[sizeof(_clusterName) - 1] = '\0';
@@ -191,6 +204,14 @@ void UniversalMesh::configureFromConfig(const UMNodeConfig& cfg) {
     umMacSetZero(_preferredWijkMac);
   }
 
+  uint8_t ownMac[6] = {0};
+  if (cfg.ownerWijkMac[0] && umParseMacString(cfg.ownerWijkMac, ownMac) &&
+      !umMacIsZero(ownMac) && !umMacIsBroadcast(ownMac)) {
+    umMacCopy(_ownerWijkMac, ownMac);
+  } else {
+    umMacSetZero(_ownerWijkMac);
+  }
+
   memset(_channels, 0, sizeof(_channels));
   _channels[0] = UMCrypto::createPublic1Channel();
   _channels[1] = UMCrypto::createEmergency112Channel();
@@ -199,14 +220,17 @@ void UniversalMesh::configureFromConfig(const UMNodeConfig& cfg) {
   if (_hasAdminKey) umAdminKey(cfg.adminKey, _adminKey);
   else memset(_adminKey, 0, sizeof(_adminKey));
 
-  const char* customBaseKey = cfg.networkKey[0] ? cfg.networkKey : UM_LOWSECC_BASE_KEY;
   for (int i = 2; i < UM_MAX_CHANNELS; i++) {
     if (cfg.channels[i].enabled && cfg.channels[i].channelId[0] != '\0') {
-      _channels[i] = UMCrypto::createChannel(cfg.channels[i].channelId, cfg.channels[i].salt, customBaseKey);
+      const char* slotKey = UMConfig::effectiveChannelKey(cfg, i);
+      _channels[i] = UMCrypto::createChannel(cfg.channels[i].channelId, cfg.channels[i].salt, slotKey);
     }
   }
 
   int primarySlot = findChannelSlotByName(cfg.channel);
+  if (primarySlot < 0 && _channels[UM_WIJK_CHANNEL_SLOT].valid) {
+    primarySlot = UM_WIJK_CHANNEL_SLOT; // Default to dedicated Wijk/Home Channel when configured
+  }
   _activeChannel = (primarySlot >= 0) ? _channels[primarySlot] : _channels[0];
 
   char macStr[18];
@@ -453,6 +477,182 @@ bool UniversalMesh::sendV2Dial(const char* channelId,
     update();
   }
   return true;
+}
+
+void UniversalMesh::setOwnerWijkMac(const uint8_t wijkMac[6]) {
+  if (!wijkMac || umMacIsZero(wijkMac) || umMacIsBroadcast(wijkMac)) {
+    umMacSetZero(_ownerWijkMac);
+  } else {
+    umMacCopy(_ownerWijkMac, wijkMac);
+  }
+}
+
+bool UniversalMesh::sendHome(uint8_t payloadType, uint8_t appId, const uint8_t* payload, size_t len, uint8_t ttl) {
+  if (!_channels[UM_WIJK_CHANNEL_SLOT].valid) {
+    UM_DEBUG_PRINTLN("[HOME] Wijk/Home Channel (Slot 2) is not configured.");
+    return false;
+  }
+  uint8_t targetWijk[6] = {0};
+  if (!umMacIsZero(_ownerWijkMac) && !umMacEqual(_ownerWijkMac, _homeWijkMac)) {
+    umMacCopy(targetWijk, _ownerWijkMac); // Roaming: dial Home Wijk via current serving Wijk over 868 MHz LoRa
+  }
+  return sendV2Dial(_channels[UM_WIJK_CHANNEL_SLOT].channelName,
+                    targetWijk, _broadcastMac,
+                    payloadType, appId, payload, len, false, ttl);
+}
+
+bool UniversalMesh::sendHome(uint8_t payloadType, uint8_t appId, const String& payload, uint8_t ttl) {
+  return sendHome(payloadType, appId, reinterpret_cast<const uint8_t*>(payload.c_str()), payload.length(), ttl);
+}
+
+bool UniversalMesh::sendToSensor(const uint8_t sensorMac[6], uint8_t payloadType, uint8_t appId,
+                                 const uint8_t* payload, size_t len, const char* channelId, uint8_t ttl) {
+  if (!sensorMac || umMacIsZero(sensorMac)) return false;
+  const char* chName = (channelId && channelId[0])
+                       ? channelId
+                       : (_channels[UM_WIJK_CHANNEL_SLOT].valid ? _channels[UM_WIJK_CHANNEL_SLOT].channelName : _activeChannel.channelName);
+  uint8_t targetWijk[6] = {0};
+  const UMClientEntry* ce = _clientDir.find(sensorMac);
+  if (ce && ce->isRoaming && !umMacIsZero(ce->viaWijkMac)) {
+    umMacCopy(targetWijk, ce->viaWijkMac); // Route to the foreign Wijk where this sensor is currently roaming!
+  }
+  return sendV2Dial(chName, targetWijk, sensorMac, payloadType, appId, payload, len, false, ttl);
+}
+
+void UniversalMesh::setHardwareTarget(const char* hwTarget, const char* fwVersion) {
+  memset(_hwTarget, 0, sizeof(_hwTarget));
+  if (hwTarget && hwTarget[0]) {
+    strncpy(_hwTarget, hwTarget, sizeof(_hwTarget) - 1);
+  }
+  if (fwVersion && fwVersion[0]) {
+    memset(_fwVersion, 0, sizeof(_fwVersion));
+    strncpy(_fwVersion, fwVersion, sizeof(_fwVersion) - 1);
+  }
+}
+
+bool UniversalMesh::sendOtaCommand(const uint8_t targetSensorMac[6], uint8_t op,
+                                   const char* hwTarget, const char* url,
+                                   const char* fwSha256Hex,
+                                   const uint8_t targetWijkMacOverride[6]) {
+  if (!_channels[UM_WIJK_CHANNEL_SLOT].valid) {
+    UM_DEBUG_PRINTLN("[OTA] Cannot send OTA command: Wijk/Home Channel (Slot 2) is not configured.");
+    return false;
+  }
+  uint8_t digest[UM_OTA_SHA256_SIZE];
+  if (!umOtaParseHexSha256(fwSha256Hex, digest)) {
+    UM_DEBUG_PRINTLN("[OTA] Invalid SHA-256 hex digest.");
+    return false;
+  }
+
+  uint32_t ctr = (uint32_t)time(nullptr);
+  if (ctr < 1700000000UL) {
+    ctr = (millis() / 1000UL) + 1700000000UL;
+  }
+  if (ctr <= _otaTxCounter) ctr = _otaTxCounter + 1;
+  _otaTxCounter = ctr;
+
+  UMOtaCmdPayload cmd;
+  umOtaBuildCmd(cmd, op, ctr, hwTarget, url, digest);
+
+  uint8_t destClient[6];
+  if (targetSensorMac && !umMacIsZero(targetSensorMac)) {
+    umMacCopy(destClient, targetSensorMac);
+  } else {
+    umMacSetBroadcast(destClient);
+  }
+
+  uint8_t targetWijk[6] = {0};
+  if (targetWijkMacOverride && !umMacIsZero(targetWijkMacOverride)) {
+    umMacCopy(targetWijk, targetWijkMacOverride);
+  } else if (!umMacIsBroadcast(destClient)) {
+    const UMClientEntry* ce = _clientDir.find(destClient);
+    if (ce && ce->isRoaming && !umMacIsZero(ce->viaWijkMac)) {
+      umMacCopy(targetWijk, ce->viaWijkMac);
+    }
+  }
+
+  return sendV2Dial(_channels[UM_WIJK_CHANNEL_SLOT].channelName,
+                    targetWijk, destClient,
+                    UM_PAYLOAD_OTA_CMD, 0x00,
+                    reinterpret_cast<const uint8_t*>(&cmd), sizeof(cmd),
+                    false, 4);
+}
+
+bool UniversalMesh::sendOtaStatus(uint8_t state, uint32_t counter, const char* detail) {
+  UMOtaStatusPayload st;
+  umOtaBuildStatus(st, state, counter, _hwTarget, _fwVersion, detail);
+  return sendHome(UM_PAYLOAD_OTA_STATUS, 0x00, reinterpret_cast<const uint8_t*>(&st), sizeof(st), 4);
+}
+
+void UniversalMesh::handleOtaCommandPacket(const MeshPacketV2* pkt, int chSlot, const uint8_t* payload, size_t len) {
+  if (!pkt || !payload) return;
+  // Security: OTA commands are ONLY accepted on the encrypted + HMAC-authenticated Wijk/Home Channel (Slot 2)
+  if (chSlot != UM_WIJK_CHANNEL_SLOT || umHasFlag(pkt, UM_FLAG_UNENCRYPTED_HAM)) {
+    return;
+  }
+  if (_role != MESH_NODE) return; // Gateways/Coordinators update via HTTP /ota, not sensor OTA triggers
+
+#if defined(ESP32)
+  if (_lastOtaCounter == 0) {
+    Preferences p;
+    if (p.begin("um_ota", true)) {
+      _lastOtaCounter = p.getULong("cnt", 0);
+      p.end();
+    }
+  }
+#endif
+
+  UMOtaCmdPayload cmd;
+  const char* rejectReason = nullptr;
+  if (!umOtaValidateCmd(payload, len, _lastOtaCounter, _hwTarget, cmd, &rejectReason)) {
+    UM_DEBUG_PRINTF("[OTA] Rejected command (%s)\n", rejectReason ? rejectReason : "invalid");
+    if (rejectReason && strcmp(rejectReason, "hw_mismatch") != 0) {
+      sendOtaStatus(UM_OTA_STATE_REJECTED, 0, rejectReason);
+    }
+    return;
+  }
+
+  _lastOtaCounter = cmd.counter;
+#if defined(ESP32)
+  {
+    Preferences p;
+    if (p.begin("um_ota", false)) {
+      p.putULong("cnt", _lastOtaCounter);
+      p.end();
+    }
+  }
+#endif
+
+  if (cmd.op == UM_OTA_OP_CHECK_VER) {
+    sendOtaStatus(UM_OTA_STATE_REPORT, cmd.counter, "online");
+    return;
+  }
+
+  if (_otaRequestCallback) {
+    _otaRequestCallback(&cmd, pkt->originWijkMac);
+  } else {
+    sendOtaStatus(UM_OTA_STATE_REJECTED, cmd.counter, "no_ota_handler");
+  }
+}
+
+void UniversalMesh::handleOtaStatusPacket(const MeshPacketV2* pkt, int chSlot, const uint8_t* payload, size_t len) {
+  if (!pkt || !payload || len != sizeof(UMOtaStatusPayload)) return;
+  if (chSlot != UM_WIJK_CHANNEL_SLOT || umHasFlag(pkt, UM_FLAG_UNENCRYPTED_HAM)) return;
+
+  UMOtaStatusPayload st;
+  memcpy(&st, payload, sizeof(st));
+  st.hwTarget[sizeof(st.hwTarget) - 1] = '\0';
+  st.fwVersion[sizeof(st.fwVersion) - 1] = '\0';
+  st.detail[sizeof(st.detail) - 1] = '\0';
+  if (st.version != UM_OTA_VERSION) return;
+
+  _clientDir.recordOtaStatus(pkt->srcMac, st.state, st.hwTarget, st.fwVersion, st.detail, millis());
+  char sShort[9];
+  umMacToShortString(pkt->srcMac, sShort);
+  snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "OTA %s %s", sShort, umOtaStateName(st.state));
+  if (_otaStatusCallback) {
+    _otaStatusCallback(pkt->srcMac, &st, pkt->originWijkMac);
+  }
 }
 
 bool UniversalMesh::sendV2OnChannel(const char* channelId, const uint8_t destMac[6],
@@ -1452,7 +1652,32 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
   // Verify channel is known AND 8-byte HMAC-SHA256 MIC is authentic BEFORE touching seen-cache or relaying!
   int chSlot = findChannelSlotByHash(pkt.channelHash);
   if (chSlot < 0) {
-    return; // Unknown channel: never pollute seen-cache or amplify relays
+    // Roaming uplink passthrough (868 MHz ISM only, allowRoaming ON, registered local client,
+    // WTW-routable to a remote Home Wijk, per-client rate-limited):
+#if defined(ESP32) && defined(UM_PLUGIN_LORA_EX)
+    if (_allowRoaming && _loraActive && _loraWtwEnabled && _loraBand == 2 &&
+        (_role == MESH_WTW_GATEWAY || _role == MESH_COORDINATOR) &&
+        umHasFlag(&pkt, UM_FLAG_WTW_ROUTABLE) &&
+        !umHasFlag(&pkt, UM_FLAG_UNENCRYPTED_HAM) &&
+        !umMacIsZero(pkt.targetWijkMac) &&
+        !umMacIsBroadcast(pkt.targetWijkMac) &&
+        !umMacEqual(pkt.targetWijkMac, _myMac)) {
+      uint32_t nowRoam = millis();
+      if (_clientDir.allowRoamingTx(pkt.srcMac, nowRoam) &&
+          !_seenCache.checkAndMark(pkt.messageId, pkt.payloadType, pkt.srcMac, nowRoam, pkt.bootCount)) {
+        if (_loraTask.submitLocalPacket(pkt, false)) {
+          _stats.roamingForwarded++;
+          char sShort[9], tShort[9];
+          umMacToShortString(pkt.srcMac, sShort);
+          umMacToShortString(pkt.targetWijkMac, tShort);
+          snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "Roam %s->%s", sShort, tShort);
+          UM_DEBUG_PRINTF("[ROAM-UP] Opaque 868 forward %s -> Home Wijk %s (chHash=0x%04X)\n",
+                          sShort, tShort, (unsigned)pkt.channelHash);
+        }
+      }
+    }
+#endif
+    return; // Unknown channel: never decrypt, never touch local MQTT/chat, never amplify ESP-NOW
   }
   if (!UMCrypto::verifyPacketMic(_channels[chSlot], &pkt)) {
     UM_DEBUG_PRINTF("[SEC] Dropped forged/corrupt v2 packet (chHash=0x%04X)\n", (unsigned)pkt.channelHash);
@@ -1477,7 +1702,9 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
                     pkt.payloadType == UM_PAYLOAD_CLUSTER_SYNC ||
                     pkt.payloadType == UM_PAYLOAD_WIJK_PAGE_REQ ||
                     pkt.payloadType == UM_PAYLOAD_WIJK_PAGE_RESP ||
-                    pkt.payloadType == UM_PAYLOAD_WIJK_ADMIN);
+                    pkt.payloadType == UM_PAYLOAD_WIJK_ADMIN ||
+                    pkt.payloadType == UM_PAYLOAD_OTA_CMD ||
+                    pkt.payloadType == UM_PAYLOAD_OTA_STATUS);
 
   // Track active local clients automatically on Coordinator / Gateway (never add neighbor Wijk gateways or cluster peers)
   if ((_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY) &&
@@ -1554,6 +1781,10 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
         handleWijkPagePacket(&pkt, plain, plainLen);
       } else if (pkt.payloadType == UM_PAYLOAD_WIJK_ADMIN) {
         // Admin commands are for repeaters; a gateway takes none and never shows them in the chat
+      } else if (pkt.payloadType == UM_PAYLOAD_OTA_CMD) {
+        handleOtaCommandPacket(&pkt, chSlot, plain, plainLen);
+      } else if (pkt.payloadType == UM_PAYLOAD_OTA_STATUS) {
+        handleOtaStatusPacket(&pkt, chSlot, plain, plainLen);
       } else {
         if (isPublic1) {
           char fromLbl[28];
@@ -1575,7 +1806,9 @@ void UniversalMesh::handleV2Receive(const uint8_t* mac, const uint8_t* data, siz
   bool isClusterWtwControl = fromClusterPeer &&
                              (pkt.payloadType == UM_PAYLOAD_WIJK_PAGE_REQ ||
                               pkt.payloadType == UM_PAYLOAD_WIJK_PAGE_RESP ||
-                              pkt.payloadType == UM_PAYLOAD_WIJK_ADMIN);
+                              pkt.payloadType == UM_PAYLOAD_WIJK_ADMIN ||
+                              pkt.payloadType == UM_PAYLOAD_OTA_CMD ||
+                              pkt.payloadType == UM_PAYLOAD_OTA_STATUS);
   if (_loraActive && _loraWtwEnabled && (_role == MESH_WTW_GATEWAY || _role == MESH_WTW_REPEATER) && (!isControl || isClusterWtwControl)) {
     if (_loraTask.submitLocalPacket(pkt, isEmergency) && fromClusterPeer) {
       _stats.clusterBridged++;
@@ -1663,21 +1896,36 @@ void UniversalMesh::update() {
 
       // Inject LoRa-bridged packets into local ESP-NOW mesh (skip REQ beacons; REQ handler shares RESP locally;
       // Wijk status pages & admin frames stay off ESP-NOW unless addressed to a co-located cluster peer;
-      // 112 emergencies are injected with ttl=0 so local LCD displays receive once with zero re-broadcast burst!)
+      // unknown-channel opaque downlink frames only inject if allowRoaming is ON, 868 MHz ISM, and destMac
+      // is a locally registered visiting client; 112 emergencies inject with ttl=0).
       bool isPage = rxItem.packet.payloadType == UM_PAYLOAD_WIJK_PAGE_REQ ||
                     rxItem.packet.payloadType == UM_PAYLOAD_WIJK_PAGE_RESP;
       bool isAdmin = rxItem.packet.payloadType == UM_PAYLOAD_WIJK_ADMIN;
       bool forClusterPeer = _clusterMode && !umMacIsZero(rxItem.packet.targetWijkMac) &&
                             !umMacIsBroadcast(rxItem.packet.targetWijkMac) &&
                             (_clusterDir.find(rxItem.packet.targetWijkMac) != nullptr);
-      if (rxItem.packet.payloadType != UM_PAYLOAD_WIJK_DISCOVERY_REQ && ((!isPage && !isAdmin) || forClusterPeer)) {
+      bool isRoamingDownlink = !decryptedOk && _allowRoaming && _loraBand == 2 &&
+                               !umHasFlag(&rxItem.packet, UM_FLAG_UNENCRYPTED_HAM) &&
+                               !umMacIsZero(rxItem.packet.destMac) &&
+                               !umMacIsBroadcast(rxItem.packet.destMac) &&
+                               _clientDir.isLocalClient(rxItem.packet.destMac);
+      bool allowEspInject = (decryptedOk || forClusterPeer || isRoamingDownlink) &&
+                            (rxItem.packet.payloadType != UM_PAYLOAD_WIJK_DISCOVERY_REQ) &&
+                            ((!isPage && !isAdmin) || forClusterPeer);
+      if (allowEspInject) {
         MeshPacketV2 espPkt = rxItem.packet;
-        if (isEmergPkt) {
-          espPkt.ttl = 0; // Single-shot delivery to local LCD displays & clients (no ESP-NOW echo storm)
+        if (isEmergPkt || isRoamingDownlink) {
+          espPkt.ttl = 0; // Single-shot delivery to local displays / roaming client
         }
         size_t wireLen = umPacketV2WireSize(&espPkt);
         if (_espNow.sendPacket(reinterpret_cast<const uint8_t*>(&espPkt), wireLen, _broadcastMac)) {
           _stats.forwardedMesh++;
+          if (isRoamingDownlink) {
+            _stats.roamingForwarded++;
+            char dShort[9];
+            umMacToShortString(espPkt.destMac, dShort);
+            snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "RoamDL %s", dShort);
+          }
         }
       }
 
@@ -1685,6 +1933,15 @@ void UniversalMesh::update() {
         plain[plainLen] = '\0';
         char origShort[9];
         umMacToShortString(rxItem.packet.originWijkMac, origShort);
+
+        // Home Wijk roaming tracker: remember which foreign Wijk our Wijk-Channel sensor is visiting!
+        if ((_role == MESH_COORDINATOR || _role == MESH_WTW_GATEWAY) &&
+            chSlot == UM_WIJK_CHANNEL_SLOT &&
+            !umMacIsZero(rxItem.packet.originWijkMac) &&
+            !umMacEqual(rxItem.packet.originWijkMac, _myMac) &&
+            !umMacEqual(rxItem.packet.srcMac, _myMac)) {
+          _clientDir.upsert(rxItem.packet.srcMac, nullptr, millis(), rxItem.packet.originWijkMac, true);
+        }
 
         if (rxItem.packet.payloadType == UM_PAYLOAD_WIJK_DISCOVERY_REQ ||
             rxItem.packet.payloadType == UM_PAYLOAD_WIJK_DISCOVERY_RESP) {
@@ -1695,6 +1952,10 @@ void UniversalMesh::update() {
           snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "LoRa Page %s", origShort);
         } else if (isAdmin) {
           // For a repeater, not for us: never into the chat log
+        } else if (rxItem.packet.payloadType == UM_PAYLOAD_OTA_CMD) {
+          handleOtaCommandPacket(&rxItem.packet, chSlot, plain, plainLen);
+        } else if (rxItem.packet.payloadType == UM_PAYLOAD_OTA_STATUS) {
+          handleOtaStatusPacket(&rxItem.packet, chSlot, plain, plainLen);
         } else {
           snprintf(_stats.lastEvent, sizeof(_stats.lastEvent), "LoRa %s %ddBm",
                    origShort, (int)_stats.lastLoRaRssi);

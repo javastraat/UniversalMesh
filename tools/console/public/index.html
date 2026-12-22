@@ -1,0 +1,303 @@
+<!-- Copyright (c) 2026 by Joerg 'PD8JO' Stephan — UniversalMesh (https://github.com/johestephan/UniversalMesh) -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UniversalMesh Fleet Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans:wght@400;500;600&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="dot"></span>
+        <span>Universal<span class="brand-accent">Mesh</span></span>
+        <span class="sub">Fleet Console</span>
+      </div>
+      <div class="topbar-controls">
+        <label class="hc-control" title="Adjust visual contrast for accessibility">
+          <span>Contrast</span>
+          <input type="range" id="contrastSlider" min="100" max="175" step="5" value="100" aria-label="High contrast slider">
+          <span id="contrastVal" class="mono">100%</span>
+        </label>
+        <button type="button" id="logoutBtn" class="btn-sec btn-sm hidden" title="Lock Fleet Console">Lock</button>
+        <button type="button" id="sidebarToggleBtn" class="btn-sec btn-sm" aria-expanded="true" title="Collapse or expand right navigation menu">Menu &#9776;</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- CONSOLE AUTH OVERLAY -->
+  <div id="authGate" class="auth-gate hidden">
+    <div class="card auth-card">
+      <h2>Fleet Console Access Key</h2>
+      <p class="muted">
+        Enter your <code>CONSOLE_SECRET</code> key to unlock Coordinator configuration, encrypted credentials, and OTA controls.
+        (Check <code>tools/console/data/.console_secret</code> or startup logs if auto-generated.)
+      </p>
+      <form id="loginForm" style="margin-top:12px">
+        <label>Console Secret Key
+          <input type="password" id="loginSecret" autocomplete="current-password" placeholder="Paste Console secret key..." required>
+        </label>
+        <div id="loginErr" class="muted" style="color:#f87171;margin:6px 0"></div>
+        <button type="submit" class="btn-primary" style="width:100%">Unlock Fleet Console</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="app-shell" id="appShell">
+    <main class="container">
+      <div id="toast" class="toast hidden"></div>
+
+      <!-- FLEET TAB -->
+      <section id="tab-fleet" class="pane active">
+        <div class="grid2">
+          <div class="card">
+            <h2>Add Coordinator / Gateway</h2>
+            <form id="addNodeForm" class="form-row">
+              <input id="addHost" placeholder="IP or hostname (e.g. 10.66.52.231)" required>
+              <input id="addLabel" placeholder="Optional label">
+              <input id="addUser" value="admin" placeholder="User">
+              <input id="addPass" type="password" value="admin" placeholder="Password">
+              <button type="submit" class="btn-primary">Add</button>
+            </form>
+          </div>
+          <div class="card">
+            <h2>Auto-Discovered on LAN (mDNS <code>_universalmesh._tcp</code>)</h2>
+            <div id="mdnsList" class="muted">Listening for mDNS announcements...</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Managed Coordinators &amp; Gateways</h2>
+          <div class="table-wrap" id="fleetTable">Loading...</div>
+        </div>
+      </section>
+
+      <!-- OPENSTREETMAP TAB -->
+      <section id="tab-map" class="pane">
+        <div class="card">
+          <div class="card-head">
+            <h2>Seen Wijks &amp; Radio Topology (OpenStreetMap)</h2>
+            <div class="legend">
+              <span><i class="swatch sw-managed"></i>Managed</span>
+              <span><i class="swatch sw-868"></i>868 MHz Wijk</span>
+              <span><i class="swatch sw-433"></i>433 MHz HAM</span>
+              <span><i class="swatch sw-rpt"></i>WTW Repeater</span>
+              <button type="button" class="btn-sec" id="fitMapBtn">Fit All</button>
+            </div>
+          </div>
+          <div id="osmMap" class="map-box"></div>
+          <div id="unplacedWijks" class="muted" style="margin-top:8px"></div>
+        </div>
+      </section>
+
+      <!-- COORDINATOR CONFIG TAB -->
+      <section id="tab-config" class="pane">
+        <div class="card">
+          <div class="card-head">
+            <h2>Coordinator Configuration &amp; Wijk Channel</h2>
+            <div class="row-gap">
+              <select id="cfgNodeSelect"></select>
+              <button type="button" class="btn-sec" id="loadCfgBtn">Load</button>
+              <button type="button" class="btn-sec" id="exportCfgBtn">Export JSON</button>
+            </div>
+          </div>
+          <form id="cfgForm" class="hidden">
+            <div class="grid3">
+              <label>Wijk Name<input name="nodeName" maxlength="23"></label>
+              <label>Latitude<input name="lat" type="number" step="0.000001"></label>
+              <label>Longitude<input name="lon" type="number" step="0.000001"></label>
+              <label>Wi-Fi / ESP-NOW Ch<input name="wifiChannel" type="number" min="1" max="13"></label>
+              <label>Max LoRa Hops<input name="maxLoRaHops" type="number" min="1" max="7"></label>
+              <label>HAM Callsign (433)<input name="callsign" maxlength="15"></label>
+            </div>
+
+            <div class="subcard accent-blue">
+              <h3>Slot 3 &mdash; Wijk / Home Channel (Owner Default: Sensors, MQTT &amp; OTA)</h3>
+              <label class="chk"><input type="checkbox" name="c2_enabled"> Enable Wijk / Home Channel</label>
+              <div class="grid3">
+                <label>Channel Name<input name="c2_channelId" maxlength="23" placeholder="e.g. wijk-home"></label>
+                <label>Salt<input name="c2_salt" maxlength="31" placeholder="Strong random salt"></label>
+                <label>Channel Key (blank = keep)<input name="c2_key" type="password" maxlength="32"></label>
+              </div>
+              <label>MQTT Endpoint (prefix or host:port/topic)<input name="c2_mqttEndpoint" maxlength="63" placeholder="homeassistant/mesh"></label>
+            </div>
+
+            <div class="grid2">
+              <div class="subcard">
+                <h3>MQTT &amp; Anti-Abuse Channel Binding</h3>
+                <label class="chk"><input type="checkbox" name="standaloneCoordinator"> Standalone Coordinator (No MQTT)</label>
+                <div class="grid2">
+                  <label>MQTT Broker<input name="mqttBroker" maxlength="63"></label>
+                  <label>MQTT Port<input name="mqttPort" type="number" min="1" max="65535"></label>
+                  <label>MQTT User<input name="mqttUser" maxlength="64"></label>
+                  <label>MQTT Password (blank = keep)<input name="mqttPass" type="password" maxlength="64"></label>
+                </div>
+                <label>MQTT Channel Binding
+                  <select name="mqttChannelSlot">
+                    <option value="2">Wijk / Home Channel (Slot 3) ONLY [Recommended]</option>
+                    <option value="3">Custom Slot 4 only (Encrypted + Auth)</option>
+                    <option value="4">Custom Slot 5 only (Encrypted + Auth)</option>
+                    <option value="-1">All Channels (Unrestricted / Legacy)</option>
+                  </select>
+                </label>
+              </div>
+
+              <div class="subcard">
+                <h3>Roaming, Cluster &amp; Community Telemetry</h3>
+                <label class="chk"><input type="checkbox" name="allowRoaming"> Allow 868 MHz Roaming Passthrough (default ON)</label>
+                <label class="chk"><input type="checkbox" name="clusterMode"> Enable ESP-NOW Cluster Mode</label>
+                <label>Cluster Name<input name="clusterName" maxlength="15"></label>
+                <label class="chk"><input type="checkbox" name="loraWtwEnabled"> Enable LoRa WTW Radio</label>
+                <hr>
+                <label class="chk"><input type="checkbox" name="communityTelemetryOptIn"> Opt in to Community Wijk Overview Telemetry</label>
+                <label>Collector URL (optional)<input name="communityTelemetryUrl" maxlength="95" placeholder="https://..."></label>
+              </div>
+            </div>
+
+            <div class="row-gap" style="margin-top:12px">
+              <button type="submit" class="btn-primary">Save to Coordinator</button>
+              <button type="button" class="btn-warn" id="saveRebootBtn">Save &amp; Reboot</button>
+              <button type="button" class="btn-sec" id="syncWijkChBtn">Sync Wijk Channel &amp; Roaming to All Managed Coordinators</button>
+            </div>
+          </form>
+          <div id="cfgHint" class="muted">Select a Coordinator above and click Load.</div>
+        </div>
+      </section>
+
+      <!-- SENSORS & OTA TAB -->
+      <section id="tab-ota" class="pane">
+        <div class="grid2">
+          <div class="card">
+            <h2>Upload Firmware Binary (<code>.bin</code>)</h2>
+            <form id="fwUploadForm">
+              <div class="grid2">
+                <label>Firmware Name<input name="name" placeholder="e.g. Heltec V3 Gateway or Display v1.2" required></label>
+                <label>Version<input name="version" placeholder="2.0.0-beta.6" required></label>
+                <label>Hardware Target ID<input name="hwTarget" placeholder="e.g. esp32s3-display or *" value="*" required></label>
+                <label>Target Kind
+                  <select name="kind">
+                    <option value="sensor">Sensor / Display (Wijk-Channel OTA)</option>
+                    <option value="coordinator">Coordinator / Gateway (Direct HTTP /ota)</option>
+                  </select>
+                </label>
+              </div>
+              <label>Compiled <code>firmware.bin</code><input type="file" name="firmware" accept=".bin" required></label>
+              <button type="submit" class="btn-primary" style="margin-top:8px">Upload &amp; Compute SHA-256</button>
+            </form>
+          </div>
+
+          <div class="card">
+            <h2>Trigger Wijk-Channel Sensor OTA (Local &amp; Roaming)</h2>
+            <form id="meshOtaForm">
+              <label>Via Home Coordinator<select id="otaCoordSelect" required></select></label>
+              <div class="grid2">
+                <label>Target Sensor MAC (blank = all on Wijk Channel)<input id="otaSensorMac" placeholder="FF:FF:FF:FF:FF:FF"></label>
+                <label>Remote Wijk MAC (auto-filled for roaming)<input id="otaWijkMac" placeholder="Auto / Local"></label>
+              </div>
+              <div class="grid2">
+                <label>Operation
+                  <select id="otaOp">
+                    <option value="pull_http">HTTP Pull OTA (Creator .bin + SHA-256)</option>
+                    <option value="check_ver">Check Sensor Version (ACK)</option>
+                    <option value="wake_ap">Wake Sensor Setup/OTA AP</option>
+                  </select>
+                </label>
+                <label>Firmware Image<select id="otaFwSelect"></select></label>
+              </div>
+              <label>Console Public Base URL (reachable by sensors)<input id="consoleBaseUrl"></label>
+              <div class="row-gap" style="margin-top:8px">
+                <button type="submit" class="btn-primary">Send Signed Wijk-Channel OTA Command</button>
+                <button type="button" class="btn-sec" id="saveBaseUrlBtn">Save Base URL</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Sensors Seen on Wijk Channel (Local &amp; Roaming)</h2>
+          <div class="table-wrap" id="sensorTable">No sensors reported yet.</div>
+        </div>
+
+        <div class="card">
+          <h2>Firmware Registry &amp; Coordinator Direct OTA</h2>
+          <div class="table-wrap" id="fwTable">No firmware images uploaded yet.</div>
+        </div>
+      </section>
+
+      <!-- COMMUNITY TELEMETRY TAB -->
+      <section id="tab-telemetry" class="pane">
+        <div class="card">
+          <h2>Central Database / Wijk Overview Telemetry (Opt-In)</h2>
+          <p class="muted">
+            Strictly opt-in. Only Coordinators that explicitly enable <em>Community Telemetry Overview</em> are included below.
+            Payload contains <strong>only</strong> Wijk overview metadata (MAC, name, coordinates, band, role, roaming flag, neighbor links, client counts) &mdash;
+            never sensor data, keys, salts, passwords, or messages.
+          </p>
+          <form id="telemetrySettingsForm" class="grid2" style="margin-top:10px">
+            <label class="chk"><input type="checkbox" id="ctelPushEnabled"> Enable periodic push from Console to central collector</label>
+            <label>Central Collector Endpoint URL<input id="ctelCollectorUrl" placeholder="https://db.universalmesh.org/api/v1/ingest"></label>
+          </form>
+          <div class="row-gap" style="margin-top:8px">
+            <button type="button" class="btn-primary" id="saveCtelBtn">Save Opt-In Settings</button>
+            <button type="button" class="btn-sec" id="pushCtelNowBtn">Test Push Now</button>
+            <span id="ctelStatus" class="muted"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>Live Aggregated <code>um-community-telemetry-batch-v1</code> Preview</h2>
+          <pre id="telemetryPreview" class="codebox">Loading...</pre>
+        </div>
+      </section>
+    </main>
+
+    <!-- RIGHT-SIDE COLLAPSIBLE NAVIGATION MENU -->
+    <aside class="right-nav" id="rightNav" aria-label="Primary navigation">
+      <div class="right-nav-head">
+        <span class="mono">NAVIGATION</span>
+        <button type="button" id="sidebarCloseBtn" class="btn-sec btn-sm" title="Collapse menu">&raquo;</button>
+      </div>
+      <nav id="navTabs">
+        <details class="nav-group" open>
+          <summary>Network &amp; Map</summary>
+          <div class="nav-items">
+            <button type="button" class="tab active" data-tab="fleet">Fleet Overview</button>
+            <button type="button" class="tab" data-tab="map">OpenStreetMap Topology</button>
+          </div>
+        </details>
+
+        <details class="nav-group" open>
+          <summary>Configuration &amp; OTA</summary>
+          <div class="nav-items">
+            <button type="button" class="tab" data-tab="config">Coordinator Config</button>
+            <button type="button" class="tab" data-tab="ota">Sensors &amp; OTA Rollout</button>
+          </div>
+        </details>
+
+        <details class="nav-group" open>
+          <summary>Telemetry &amp; Links</summary>
+          <div class="nav-items">
+            <button type="button" class="tab" data-tab="telemetry">Community Telemetry (Opt-In)</button>
+            <a class="nav-ext" href="https://github.com/johestephan/UniversalMesh" target="_blank" rel="noopener">GitHub Repository &nearr;</a>
+          </div>
+        </details>
+      </nav>
+    </aside>
+  </div>
+
+  <footer class="site-footer">
+    <span>&copy; 2026 by Joerg 'PD8JO' Stephan</span>
+    <span class="sep">|</span>
+    <a href="https://github.com/johestephan/UniversalMesh" target="_blank" rel="noopener">GitHub: johestephan/UniversalMesh</a>
+  </footer>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="/app.js"></script>
+</body>
+</html>

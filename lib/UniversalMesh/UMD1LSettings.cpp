@@ -239,6 +239,22 @@ void UMD1LDisplay::drawMqttPage(int y0, int y1) {
   row(y += SROW_H, SROW_H, "User", c.mqttUser[0] ? c.mqttUser : "-", false);
   row(y += SROW_H, SROW_H, "Password", c.mqttPass[0] ? "set" : "-", false);
   row(y += SROW_H, SROW_H, "No-MQTT Coord", c.standaloneCoordinator ? "ON" : "OFF", false);
+  char chBind[32];
+  uint16_t chColor = C_ACCENT;
+  if (c.mqttChannelSlot >= UM_WIJK_CHANNEL_SLOT && c.mqttChannelSlot < UM_MAX_CHANNELS) {
+    const UMChannelSlot& s = c.channels[c.mqttChannelSlot];
+    bool ready = s.enabled && s.channelId[0] && (s.key[0] || s.salt[0] || c.networkKey[0]);
+    if (c.mqttChannelSlot == UM_WIJK_CHANNEL_SLOT) {
+      snprintf(chBind, sizeof chBind, "Home (%s)", s.channelId[0] ? s.channelId : "unset");
+    } else {
+      snprintf(chBind, sizeof chBind, "Slot %d (%s)", (int)c.mqttChannelSlot + 1,
+               s.channelId[0] ? s.channelId : "unset");
+    }
+    chColor = ready ? C_GREEN : C_ORANGE;
+  } else {
+    snprintf(chBind, sizeof chBind, "All channels");
+  }
+  row(y += SROW_H, SROW_H, "Channel filter", chBind, false, chColor);
   gCanvas->setTextDatum(textdatum_t::top_left);
   gCanvas->setFont(&fonts::FreeSans9pt7b);
   gCanvas->setTextColor(C_SOFT);
@@ -359,6 +375,13 @@ void UMD1LDisplay::settingsTap(int x, int y) {
       if (r < 4) startEdit(E[r]);
       else if (r == 4 && _config) {
         _config->data().standaloneCoordinator = !_config->data().standaloneCoordinator;
+        saveConfig();
+      } else if (r == 5 && _config) {
+        int8_t cur = _config->data().mqttChannelSlot;
+        if (cur < 2) cur = 2;
+        else if (cur + 1 < UM_MAX_CHANNELS) cur++;
+        else cur = -1;
+        _config->data().mqttChannelSlot = cur;
         saveConfig();
       }
       return;

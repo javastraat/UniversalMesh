@@ -122,10 +122,19 @@ void WTWRouter::begin(const UMNodeConfig& cfg, const uint8_t localWijkMac[6],
   memset(&_stats, 0, sizeof(_stats));
 }
 
-bool WTWRouter::routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs, bool forceEscalation) {
+bool WTWRouter::routeLocalToLoRa(const MeshPacketV2& pkt, uint32_t nowMs,
+                                 bool forceEscalation, bool isRoamingOpaque) {
   if (umGetVersion(pkt.versionFlags) != UM_PROTOCOL_VERSION_V2) {
     _stats.droppedPolicy++;
     return false;
+  }
+
+  // Opaque roaming passthrough: strictly 868 MHz ISM only, allowRoaming enabled, encrypted v2 only!
+  if (isRoamingOpaque) {
+    if (!_cfg.allowRoaming || _cfg.loraBand != 2 || umHasFlag(&pkt, UM_FLAG_UNENCRYPTED_HAM)) {
+      _stats.droppedPolicy++;
+      return false;
+    }
   }
 
   if (_seenCache.isSeen(pkt.messageId, pkt.payloadType, pkt.srcMac, nowMs, pkt.bootCount)) {

@@ -7,6 +7,7 @@
 #include "SeenMessageCache.h"
 #include "UMCrypto.h"
 #include "UMAdmin.h"
+#include "UMOta.h"
 #include "PriorityPacketQueue.h"
 #include "UMConfig.h"
 #include "WTWRouter.h"
@@ -1141,6 +1142,219 @@ static bool test_emergency_112_no_repeat_and_anti_flood() {
   return true;
 }
 
+static bool test_mqtt_channel_binding_and_anti_abuse() {
+  UMConfig::clearMockStorage();
+  UMConfig cfgMgr;
+  UMNodeConfig& cfg = cfgMgr.data();
+
+  // 1) Default binds MQTT strictly to Slot 2 (Wijk / Home Channel ONLY) and blocks open channels & v1!
+  ASSERT_EQ(cfg.mqttChannelSlot, UM_WIJK_CHANNEL_SLOT);
+  ASSERT_TRUE(!UMConfig::isMqttV2PublishAllowed(cfg, 0, UM_FLAG_NONE, false));
+  ASSERT_TRUE(!UMConfig::isMqttV2PublishAllowed(cfg, 1, UM_FLAG_PRIORITY_EMERGENCY, true));
+  ASSERT_TRUE(!UMConfig::isMqttV1PublishAllowed(cfg));
+  ASSERT_TRUE(cfg.allowRoaming);
+  ASSERT_TRUE(!cfg.communityTelemetryOptIn);
+
+  // Explicit unrestricted (-1) still allows legacy channels & v1 if user opts in
+  UMNodeConfig legacy = cfg;
+  legacy.mqttChannelSlot = -1;
+  ASSERT_TRUE(UMConfig::isMqttV2PublishAllowed(legacy, 0, UM_FLAG_NONE, false));
+  ASSERT_TRUE(UMConfig::isMqttV2PublishAllowed(legacy, 1, UM_FLAG_PRIORITY_EMERGENCY, true));
+  ASSERT_TRUE(UMConfig::isMqttV1PublishAllowed(legacy));
+
+  // 2) Sanitize never allows binding to open Public Ch 1 (0) or open 112 (1) or out-of-range -> clamps to Wijk Channel (2)
+  cfg.mqttChannelSlot = 0;
+  UMConfig::sanitize(cfg);
+  ASSERT_EQ(cfg.mqttChannelSlot, UM_WIJK_CHANNEL_SLOT);
+  cfg.mqttChannelSlot = 1;
+  UMConfig::sanitize(cfg);
+  ASSERT_EQ(cfg.mqttChannelSlot, UM_WIJK_CHANNEL_SLOT);
+  cfg.mqttChannelSlot = 99;
+  UMConfig::sanitize(cfg);
+  ASSERT_EQ(cfg.mqttChannelSlot, UM_WIJK_CHANNEL_SLOT);
+
+  // 3) Configure Slot 2 (Wijk / Home Channel) with its own key + 64-char HA password persistence
+  cfg.mqttChannelSlot = UM_WIJK_CHANNEL_SLOT;
+  cfg.channels[2].enabled = true;
+  strncpy(cfg.channels[2].channelId, "ha_sensors", sizeof(cfg.channels[2].channelId) - 1);
+  strncpy(cfg.channels[2].salt, "StrongHaSalt!2026", sizeof(cfg.channels[2].salt) - 1);
+  strncpy(cfg.channels[2].key, "MyWijkOwnerSecretKey", sizeof(cfg.channels[2].key) - 1);
+  const char* longHaPass = "ha_long_token_0123456789abcdef0123456789abcdef0123456789abcdefgh"; // 64 chars
+  strncpy(cfg.mqttPass, longHaPass, sizeof(cfg.mqttPass) - 1);
+  ASSERT_TRUE(cfgMgr.save());
+
+  UMConfig loadedMgr;
+  ASSERT_TRUE(loadedMgr.load());
+  const UMNodeConfig& loaded = loadedMgr.data();
+  ASSERT_EQ(loaded.mqttChannelSlot, UM_WIJK_CHANNEL_SLOT);
+  ASSERT_EQ(strlen(loaded.mqttPass), 64U);
+  ASSERT_TRUE(strcmp(loaded.mqttPass, longHaPass) == 0);
+  ASSERT_TRUE(strcmp(loaded.channels[2].key, "MyWijkOwnerSecretKey") == 0);
+
+  // 4) Bound policy: ONLY encrypted + authenticated Slot 2 (Wijk Channel) packets pass
+  ASSERT_TRUE(UMConfig::isMqttV2PublishAllowed(loaded, 2, UM_FLAG_NONE, false));
+  ASSERT_TRUE(!UMConfig::isMqttV2PublishAllowed(loaded, 0, UM_FLAG_NONE, false));
+  ASSERT_TRUE(!UMConfig::isMqttV2PublishAllowed(loaded, 1, UM_FLAG_PRIORITY_EMERGENCY, true));
+  ASSERT_TRUE(!UMConfig::isMqttV2PublishAllowed(loaded, 3, UM_FLAG_NONE, false));
+  ASSERT_TRUE(!UMConfig::isMqttV2PublishAllowed(loaded, -1, UM_FLAG_NONE, false));
+  ASSERT_TRUE(!UMConfig::isMqttV2PublishAllowed(loaded, 2, UM_FLAG_UNENCRYPTED_HAM, false));
+  ASSERT_TRUE(!UMConfig::isMqttV2PublishAllowed(loaded, 2, UM_FLAG_PRIORITY_EMERGENCY, false));
+  ASSERT_TRUE(!UMConfig::isMqttV2PublishAllowed(loaded, 2, UM_FLAG_NONE, true));
+  ASSERT_TRUE(!UMConfig::isMqttV1PublishAllowed(loaded));
+
+  // 5) Missing secret material (empty key, empty salt, AND empty networkKey) -> fail closed!
+  UMNodeConfig noSecret = loaded;
+  noSecret.channels[2].key[0] = '\0';
+  noSecret.channels[2].salt[0] = '\0';
+  noSecret.networkKey[0] = '\0';
+  ASSERT_TRUE(!UMConfig::isMqttV2PublishAllowed(noSecret, 2, UM_FLAG_NONE, false));
+  // Per-slot key alone is sufficient secret material -> ALLOWED
+  strncpy(noSecret.channels[2].key, "OnlySlotKey", sizeof(noSecret.channels[2].key) - 1);
+  ASSERT_TRUE(UMConfig::isMqttV2PublishAllowed(noSecret, 2, UM_FLAG_NONE, false));
+
+  // 6) Disabled bound slot or standaloneCoordinator -> BLOCKED
+  UMNodeConfig disabledSlot = loaded;
+  disabledSlot.channels[2].enabled = false;
+  ASSERT_TRUE(!UMConfig::isMqttV2PublishAllowed(disabledSlot, 2, UM_FLAG_NONE, false));
+
+  UMNodeConfig standalone = loaded;
+  standalone.standaloneCoordinator = true;
+  ASSERT_TRUE(!UMConfig::isMqttV2PublishAllowed(standalone, 2, UM_FLAG_NONE, false));
+  return true;
+}
+
+static bool test_wijk_channel_key_and_roaming_passthrough() {
+  // 1) Per-slot Wijk Channel key isolates Slot 2 from Slot 3 even with identical channelId + salt
+  UMNodeConfig cfgA;
+  UMConfig::loadDefaults(cfgA);
+  cfgA.loraBand = 2; // 868 MHz
+  cfgA.channels[2].enabled = true;
+  strncpy(cfgA.channels[2].channelId, "my-wijk", sizeof(cfgA.channels[2].channelId) - 1);
+  strncpy(cfgA.channels[2].salt, "salt-2026", sizeof(cfgA.channels[2].salt) - 1);
+  strncpy(cfgA.channels[2].key, "OwnerWijkKeyA", sizeof(cfgA.channels[2].key) - 1);
+  cfgA.channels[3].enabled = true;
+  strncpy(cfgA.channels[3].channelId, "my-wijk", sizeof(cfgA.channels[3].channelId) - 1);
+  strncpy(cfgA.channels[3].salt, "salt-2026", sizeof(cfgA.channels[3].salt) - 1);
+  strncpy(cfgA.channels[3].key, "SharedNeighborKey", sizeof(cfgA.channels[3].key) - 1);
+
+  UMCryptoChannel chHomeA = UMCrypto::createChannel(cfgA.channels[2].channelId, cfgA.channels[2].salt,
+                                                    UMConfig::effectiveChannelKey(cfgA, 2));
+  UMCryptoChannel chShared = UMCrypto::createChannel(cfgA.channels[3].channelId, cfgA.channels[3].salt,
+                                                     UMConfig::effectiveChannelKey(cfgA, 3));
+  ASSERT_TRUE(chHomeA.channelHash != chShared.channelHash);
+  ASSERT_TRUE(memcmp(chHomeA.key, chShared.key, 16) != 0);
+
+  // 2) Roaming sensor owned by Wijk 1 physically dropped in Wijk 2 (868 MHz, allowRoaming=true)
+  const uint8_t sensorMac[6] = {0xDE, 0xAD, 0xBE, 0xEF, 0x01, 0x42};
+  ClientDirectory wijk2Clients;
+  // Unregistered MAC cannot roam
+  ASSERT_TRUE(!wijk2Clients.allowRoamingTx(sensorMac, 10000));
+  ASSERT_TRUE(wijk2Clients.upsert(sensorMac, "WildSensor-1", 9000));
+  ASSERT_TRUE(wijk2Clients.isLocalClient(sensorMac));
+  // Rate limit: first passes, immediate burst within 1000ms blocked, after 1500ms passes
+  ASSERT_TRUE(wijk2Clients.allowRoamingTx(sensorMac, 10000));
+  ASSERT_TRUE(!wijk2Clients.allowRoamingTx(sensorMac, 10500));
+  ASSERT_TRUE(wijk2Clients.allowRoamingTx(sensorMac, 11500));
+
+  // Build sensor packet encrypted with Wijk 1's Wijk Channel key (origin = Wijk 2, target = Wijk 1)
+  MeshPacketV2 roamPkt;
+  umInitPacketV2(&roamPkt, chHomeA.channelHash, 777, MAC_WIJK2, MAC_WIJK1, 3,
+                 UM_PAYLOAD_SENSOR_JSON, UM_FLAG_WTW_ROUTABLE, 4);
+  umMacCopy(roamPkt.srcMac, sensorMac);
+  umMacSetBroadcast(roamPkt.destMac);
+  const char* telemetry = "{\"t\":21.4,\"h\":53}";
+  ASSERT_TRUE(UMCrypto::encryptPacketPayload(chHomeA, &roamPkt,
+                                             reinterpret_cast<const uint8_t*>(telemetry), strlen(telemetry)));
+
+  // Wijk 2 (868 MHz, allowRoaming=true) does NOT know chHomeA, yet forwards opaque packet to Wijk 1
+  UMNodeConfig cfgB;
+  UMConfig::loadDefaults(cfgB);
+  cfgB.loraBand = 2;
+  cfgB.allowRoaming = true;
+  WTWRouter wijk2Router;
+  wijk2Router.begin(cfgB, MAC_WIJK2, UMCrypto::createPublic1Channel());
+  ASSERT_TRUE(wijk2Router.routeLocalToLoRa(roamPkt, 20000, false, true));
+
+  PriorityPacketQueue::Item loraOut;
+  ASSERT_TRUE(wijk2Router.loraTxQueue().pop(&loraOut));
+  ASSERT_EQ(umGetHopCount(loraOut.packet.hops), 1);
+
+  // Wijk 1 receives over LoRa and verifies HMAC-SHA256 MIC + AES-128 decryption intact!
+  uint8_t plain[UM_MAX_PAYLOAD_SIZE + 1] = {0};
+  size_t plainLen = 0;
+  ASSERT_TRUE(UMCrypto::decryptPacketPayload(chHomeA, &loraOut.packet, plain, &plainLen));
+  plain[plainLen] = '\0';
+  ASSERT_TRUE(strcmp(reinterpret_cast<const char*>(plain), telemetry) == 0);
+
+  // Wijk 1 records the sensor as roaming via Wijk 2
+  ClientDirectory wijk1Clients;
+  ASSERT_TRUE(wijk1Clients.upsert(sensorMac, nullptr, 20500, MAC_WIJK2, true));
+  const UMClientEntry* rec = wijk1Clients.find(sensorMac);
+  ASSERT_TRUE(rec != nullptr);
+  ASSERT_TRUE(rec->isRoaming);
+  ASSERT_TRUE(umMacEqual(rec->viaWijkMac, MAC_WIJK2));
+  ASSERT_TRUE(!wijk1Clients.isLocalClient(sensorMac));
+
+  // Wijk 2 blocks roaming if allowRoaming == false OR if running on 433 MHz HAM!
+  cfgB.allowRoaming = false;
+  wijk2Router.begin(cfgB, MAC_WIJK2, UMCrypto::createPublic1Channel());
+  ASSERT_TRUE(!wijk2Router.routeLocalToLoRa(roamPkt, 30000, false, true));
+
+  cfgB.allowRoaming = true;
+  cfgB.loraBand = 1; // 433 MHz HAM -> MUST NEVER pass opaque encrypted roaming frames!
+  strncpy(cfgB.callsign, "PD2EMC", sizeof(cfgB.callsign) - 1);
+  wijk2Router.begin(cfgB, MAC_WIJK2, UMCrypto::createPublic1Channel());
+  ASSERT_TRUE(!wijk2Router.routeLocalToLoRa(roamPkt, 40000, false, true));
+  return true;
+}
+
+static bool test_ota_protocol_stack_and_replay_guard() {
+  const char* hexSha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  uint8_t digest[UM_OTA_SHA256_SIZE];
+  ASSERT_TRUE(umOtaParseHexSha256(hexSha, digest));
+  ASSERT_TRUE(umOtaHasSha256(digest));
+
+  char roundTrip[65];
+  umOtaFormatSha256Hex(digest, roundTrip);
+  ASSERT_TRUE(strcmp(roundTrip, hexSha) == 0);
+
+  UMOtaCmdPayload cmd;
+  umOtaBuildCmd(cmd, UM_OTA_OP_PULL_HTTP, 1735000100UL, "esp32s3-display",
+                "http://10.209.22.50:8090/fw/abc123.bin", digest);
+
+  // Verify it fits inside a single encrypted MeshPacketV2 on Wijk Channel
+  UMCryptoChannel wijkCh = UMCrypto::createChannel("home", "salt123", "OwnerKey99");
+  MeshPacketV2 pkt;
+  umInitPacketV2(&pkt, wijkCh.channelHash, 1001, MAC_WIJK1, MAC_WIJK2, 3, UM_PAYLOAD_OTA_CMD, UM_FLAG_WTW_ROUTABLE, 4);
+  ASSERT_TRUE(UMCrypto::encryptPacketPayload(wijkCh, &pkt, reinterpret_cast<const uint8_t*>(&cmd), sizeof(cmd)));
+  ASSERT_TRUE(umPacketV2WireSize(&pkt) <= 240);
+
+  uint8_t dec[UM_MAX_PAYLOAD_SIZE];
+  size_t decLen = 0;
+  ASSERT_TRUE(UMCrypto::decryptPacketPayload(wijkCh, &pkt, dec, &decLen));
+  ASSERT_EQ(decLen, sizeof(UMOtaCmdPayload));
+
+  // Validate command: matching board passes, wrong board rejected, replay rejected
+  UMOtaCmdPayload parsed;
+  const char* reason = nullptr;
+  ASSERT_TRUE(umOtaValidateCmd(dec, decLen, 1735000000UL, "esp32s3-display", parsed, &reason));
+  ASSERT_TRUE(strcmp(parsed.url, "http://10.209.22.50:8090/fw/abc123.bin") == 0);
+  ASSERT_TRUE(!umOtaValidateCmd(dec, decLen, 1735000100UL, "esp32s3-display", parsed, &reason));
+  ASSERT_TRUE(strcmp(reason, "replay_counter") == 0);
+  ASSERT_TRUE(!umOtaValidateCmd(dec, decLen, 1735000000UL, "esp32c6-sensor", parsed, &reason));
+  ASSERT_TRUE(strcmp(reason, "hw_mismatch") == 0);
+
+  // Status ACK tracking on ClientDirectory
+  ClientDirectory dir;
+  const uint8_t sensorMac[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x05};
+  ASSERT_TRUE(dir.recordOtaStatus(sensorMac, UM_OTA_STATE_OK, "esp32s3-display", "2.1.0", "rebooting", 5000));
+  const UMClientEntry* e = dir.find(sensorMac);
+  ASSERT_TRUE(e != nullptr && e->hasOtaInfo);
+  ASSERT_EQ(e->otaState, UM_OTA_STATE_OK);
+  ASSERT_TRUE(strcmp(e->fwVersion, "2.1.0") == 0);
+  return true;
+}
+
 int main() {
   printf("=== UniversalMesh v%s Native Unit Tests ===\n", UM_VERSION);
 
@@ -1160,6 +1374,9 @@ int main() {
   RUN_TEST(test_cluster_directory_and_cross_band_bridging);
   RUN_TEST(test_admin_command_sign_verify);
   RUN_TEST(test_emergency_112_no_repeat_and_anti_flood);
+  RUN_TEST(test_mqtt_channel_binding_and_anti_abuse);
+  RUN_TEST(test_wijk_channel_key_and_roaming_passthrough);
+  RUN_TEST(test_ota_protocol_stack_and_replay_guard);
 
   printf("\nResult: %d/%d tests passed.\n", gTestsRun - gTestsFailed, gTestsRun);
   return (gTestsFailed == 0) ? 0 : 1;

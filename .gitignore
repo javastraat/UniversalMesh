@@ -14,3 +14,5 @@ universalmesh_loraex_architektur_antigravity_roadmap.md
 secimpro.md
 __pycache__/
 *.pyc
+tools/console/node_modules/
+tools/console/data/

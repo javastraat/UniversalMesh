@@ -66,8 +66,9 @@
   #endif
 #endif
 
-// --- SYSTEM CHANNELS (5-channel architecture: 1 public + 112 emergency + 3 custom) ---
+// --- SYSTEM CHANNELS (5-channel architecture: 1 public + 112 emergency + Slot 2 Wijk/Home + 2 custom) ---
 #define UM_MAX_CHANNELS       5
+#define UM_WIJK_CHANNEL_SLOT  2
 #define UM_CHANNEL_1_NAME     "1"
 #define UM_CHANNEL_1_SALT     "UM-PUBLIC-1-V2"
 #define UM_CHANNEL_112_NAME   "112"
@@ -123,6 +124,29 @@
 // Opt-in standalone coordinator mode (no MQTT broker needed; skips MQTT and still accepts local clients/chat/hotspots)
 #ifndef UM_DEFAULT_STANDALONE_COORD
   #define UM_DEFAULT_STANDALONE_COORD 0
+#endif
+
+// MQTT Channel Binding: default 2 = Wijk/Home Channel only (AES-128 + HMAC-SHA256 only); -1 = Legacy unrestricted
+#ifndef UM_DEFAULT_MQTT_CHANNEL_SLOT
+  #define UM_DEFAULT_MQTT_CHANNEL_SLOT UM_WIJK_CHANNEL_SLOT
+#endif
+
+// Roaming passthrough on 868 MHz Coordinators/Gateways (default ON; Wijk owner can disable in /config)
+#ifndef UM_DEFAULT_ALLOW_ROAMING
+  #define UM_DEFAULT_ALLOW_ROAMING 1
+#endif
+
+#ifndef UM_ROAMING_MIN_INTERVAL_MS
+  #define UM_ROAMING_MIN_INTERVAL_MS 1000UL
+#endif
+
+#ifndef UM_ROAMING_MAX_PER_MIN
+  #define UM_ROAMING_MAX_PER_MIN 12
+#endif
+
+// Opt-in reporting of non-private Wijk overview metadata to a future central telemetry DB (strictly OFF by default)
+#ifndef UM_DEFAULT_COMMUNITY_TELEMETRY
+  #define UM_DEFAULT_COMMUNITY_TELEMETRY 0
 #endif
 
 #ifndef UM_DEFAULT_MAX_LORA_HOPS

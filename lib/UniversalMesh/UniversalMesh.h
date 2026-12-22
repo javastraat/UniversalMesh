@@ -12,6 +12,7 @@
 #include "EmergencyGuard.h"
 #include "UMCrypto.h"
 #include "UMAdmin.h"
+#include "UMOta.h"
 #include "PriorityPacketQueue.h"
 #include "UMConfig.h"
 #include "WijkDirectory.h"
@@ -38,6 +39,7 @@ struct UMMeshStats {
   uint32_t loraTxPackets;
   uint32_t loraRxPackets;
   uint32_t clusterBridged;
+  uint32_t roamingForwarded;
   int16_t  lastLoRaRssi;
   char     lastLoRaCallsign[16];
   char     lastEvent[32];
@@ -48,6 +50,8 @@ struct UMMeshStats {
 // Callback signatures
 typedef void (*MeshReceiveCallback)(MeshPacket* packet, uint8_t* senderMac);
 typedef void (*MeshReceiveV2Callback)(const MeshPacketV2* packet, const uint8_t* decryptedPayload, size_t decryptedLen, bool isEmergency112, const uint8_t* senderMac);
+typedef void (*MeshOtaRequestCallback)(const UMOtaCmdPayload* cmd, const uint8_t originWijkMac[6]);
+typedef void (*MeshOtaStatusCallback)(const uint8_t sensorMac[6], const UMOtaStatusPayload* status, const uint8_t originWijkMac[6]);
 
 class UniversalMesh {
   public:
@@ -90,6 +94,44 @@ class UniversalMesh {
                     uint8_t payloadType, uint8_t appId,
                     const uint8_t* payload, size_t len,
                     bool unencryptedHam = false, uint8_t ttl = 4);
+
+    /**
+     * @brief Send encrypted+authenticated data on the dedicated Wijk / Home Channel (Slot 2)
+     *        directly home to ownerWijkMac (locally when at home, or automatically via 868 MHz
+     *        roaming passthrough when dropped in a foreign Wijk!).
+     */
+    bool sendHome(uint8_t payloadType, uint8_t appId, const uint8_t* payload, size_t len, uint8_t ttl = 4);
+    bool sendHome(uint8_t payloadType, uint8_t appId, const String& payload, uint8_t ttl = 4);
+
+    /**
+     * @brief Coordinator/Gateway phone-call helper: address a specific sensor by MAC.
+     *        Automatically resolves the sensor's current serving Wijk when it is roaming!
+     */
+    bool sendToSensor(const uint8_t sensorMac[6], uint8_t payloadType, uint8_t appId,
+                      const uint8_t* payload, size_t len, const char* channelId = nullptr, uint8_t ttl = 4);
+
+    void setOwnerWijkMac(const uint8_t wijkMac[6]);
+    const uint8_t* ownerWijkMac() const { return _ownerWijkMac; }
+    bool allowRoaming() const { return _allowRoaming; }
+
+    // --- OTA Protocol Stack (authenticated Wijk / Home Channel Slot 2 only) ---
+    void setHardwareTarget(const char* hwTarget, const char* fwVersion = UM_VERSION);
+    void onOtaRequest(MeshOtaRequestCallback cb) { _otaRequestCallback = cb; }
+    void onOtaStatus(MeshOtaStatusCallback cb) { _otaStatusCallback = cb; }
+
+    /**
+     * @brief Coordinator/Gateway: send a signed OTA command over the Wijk/Home Channel (Slot 2)
+     *        to a specific sensor (including roaming sensors via their last-seen Wijk!) or broadcast.
+     */
+    bool sendOtaCommand(const uint8_t targetSensorMac[6], uint8_t op,
+                        const char* hwTarget, const char* url,
+                        const char* fwSha256Hex = nullptr,
+                        const uint8_t targetWijkMacOverride[6] = nullptr);
+
+    /**
+     * @brief Sensor/Client: report firmware version or OTA state back home over the Wijk Channel.
+     */
+    bool sendOtaStatus(uint8_t state, uint32_t counter = 0, const char* detail = nullptr);
 
     bool sendV2OnChannel(const char* channelId, const uint8_t destMac[6],
                          uint8_t payloadType, uint8_t appId,
@@ -212,11 +254,13 @@ class UniversalMesh {
     bool                  _clusterMode;
     char                  _clusterName[16];
     bool                  _loraWtwEnabled;
+    bool                  _allowRoaming;
     bool                  _ham112Relay;
     bool                  _relayEmergency112;
     bool                  _mqttOnline;
     uint8_t               _homeWijkMac[6];
     uint8_t               _preferredWijkMac[6];
+    uint8_t               _ownerWijkMac[6];
     char                  _nodeName[24];
     char                  _homeWijkName[20];
     bool                  _registeredWithWijk;
@@ -229,8 +273,14 @@ class UniversalMesh {
 
     uint8_t               _myMac[6];
     uint8_t               _broadcastMac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
-    MeshReceiveCallback   _userCallback;
-    MeshReceiveV2Callback _userV2Callback;
+    MeshReceiveCallback    _userCallback;
+    MeshReceiveV2Callback  _userV2Callback;
+    MeshOtaRequestCallback _otaRequestCallback;
+    MeshOtaStatusCallback  _otaStatusCallback;
+    char                   _hwTarget[UM_OTA_TARGET_MAX];
+    char                   _fwVersion[UM_OTA_FWVER_MAX];
+    uint32_t               _lastOtaCounter;
+    uint32_t               _otaTxCounter;
 
     MeshRole              _role;
     static uint8_t        _coordinatorMac[6];
@@ -298,6 +348,8 @@ class UniversalMesh {
     void handleLocalWijkScan(const MeshPacketV2* pkt);
     void handleLocalWijkAnnounce(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, int16_t rssi);
     void handleClusterSync(const MeshPacketV2* pkt, const uint8_t* payload, size_t len, int16_t rssi);
+    void handleOtaCommandPacket(const MeshPacketV2* pkt, int chSlot, const uint8_t* payload, size_t len);
+    void handleOtaStatusPacket(const MeshPacketV2* pkt, int chSlot, const uint8_t* payload, size_t len);
     bool sendClusterBeacon();
     void shareKnownWijksWithLocalClient(const uint8_t clientMac[6]);
     void recordPublicChannelMessage(const char* fromLabel, const uint8_t* payload, size_t len);

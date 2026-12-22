@@ -280,6 +280,22 @@ struct __attribute__((packed)) UMWijkNeighborAdv {
   char    wijkName[12];  // Short friendly label
 };
 
+// The neighbors' roles (MeshRole, 0 = unknown) travel as a block of neighborCount bytes right after the last
+// UMWijkNeighborAdv, not inside it. Firmware from before this block only checks that the payload is long enough
+// for its entries and ignores what follows, so old and new nodes keep reading each other's neighbor lists.
+inline void umPutNeighborRoles(uint8_t* adBase, uint8_t count, const uint8_t roles[UM_BEACON_MAX_NEIGHBORS]) {
+  if (count > UM_BEACON_MAX_NEIGHBORS) count = UM_BEACON_MAX_NEIGHBORS;
+  memcpy(adBase + (size_t)count * sizeof(UMWijkNeighborAdv), roles, count);
+}
+
+// Role of advertised neighbor i, or 0 (unknown) when the sender's firmware does not send the role block.
+// avail = payload bytes from adBase to the end of the payload.
+inline uint8_t umNeighborRole(const uint8_t* adBase, size_t avail, uint8_t count, uint8_t i) {
+  size_t rolesAt = (size_t)count * sizeof(UMWijkNeighborAdv);
+  if (i >= count || avail < rolesAt + count) return 0;
+  return adBase[rolesAt + i];
+}
+
 struct __attribute__((packed)) UMWijkBeaconPayload {
   uint8_t  wijkMac[6];   // Coordinator MAC = canonical Wijk ID
   int32_t  latE7;        // Latitude * 1e7
@@ -292,16 +308,17 @@ struct __attribute__((packed)) UMWijkBeaconPayload {
   char     wijkName[20]; // Friendly optional name (e.g. "Wijk-1")
 };
 
-// Extended beacon with up to 6 advertised neighbors (43 + 6*19 = 157 bytes <= 200B payload)
+// Extended beacon with up to 6 advertised neighbors and their roles (43 + 6*19 + 6 = 163 bytes <= 200B payload)
 struct __attribute__((packed)) UMWijkBeaconExtPayload {
   UMWijkBeaconPayload base;
   uint8_t             neighborCount;
   UMWijkNeighborAdv   neighbors[UM_BEACON_MAX_NEIGHBORS];
+  uint8_t             roleRoom[UM_BEACON_MAX_NEIGHBORS];  // room for the role block (umPutNeighborRoles)
 };
 
 inline size_t umWijkBeaconExtWireSize(uint8_t neighborCount) {
   if (neighborCount > UM_BEACON_MAX_NEIGHBORS) neighborCount = UM_BEACON_MAX_NEIGHBORS;
-  return sizeof(UMWijkBeaconPayload) + 1 + (size_t)neighborCount * sizeof(UMWijkNeighborAdv);
+  return sizeof(UMWijkBeaconPayload) + 1 + (size_t)neighborCount * (sizeof(UMWijkNeighborAdv) + 1);
 }
 
 // --- CLIENT REGISTRATION PAYLOAD (30 bytes) ---
@@ -310,7 +327,7 @@ struct __attribute__((packed)) UMClientRegPayload {
   char    nodeName[24];
 };
 
-// --- ESP-NOW CLUSTER SYNC BEACON (49B base + up to 6*19B = 163B <= 188B payload) ---
+// --- ESP-NOW CLUSTER SYNC BEACON (49B base + up to 6*19B neighbors + 6B roles = 169B <= 188B payload) ---
 #define UM_CLUSTER_FLAG_LORA_ACTIVE 0x01
 #define UM_CLUSTER_FLAG_MQTT_ONLINE 0x02
 #define UM_CLUSTER_FLAG_HAM_112     0x04
@@ -326,12 +343,12 @@ struct __attribute__((packed)) UMClusterBeaconPayload {
   char              nodeName[20];    // Friendly peer name
   uint8_t           neighborCount;   // Advertised remote Wijks reachable via this cluster peer
   UMWijkNeighborAdv neighbors[UM_BEACON_MAX_NEIGHBORS];
+  uint8_t           roleRoom[UM_BEACON_MAX_NEIGHBORS];  // room for the role block (umPutNeighborRoles)
 };
 
 inline size_t umClusterBeaconWireSize(uint8_t neighborCount) {
   if (neighborCount > UM_BEACON_MAX_NEIGHBORS) neighborCount = UM_BEACON_MAX_NEIGHBORS;
-  return (sizeof(UMClusterBeaconPayload) - sizeof(UMWijkNeighborAdv) * UM_BEACON_MAX_NEIGHBORS) +
-         (size_t)neighborCount * sizeof(UMWijkNeighborAdv);
+  return offsetof(UMClusterBeaconPayload, neighbors) + (size_t)neighborCount * (sizeof(UMWijkNeighborAdv) + 1);
 }
 
 // --- HAM 433 MHz FRAME HELPER ---

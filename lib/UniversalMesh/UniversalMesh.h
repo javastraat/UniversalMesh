@@ -340,6 +340,11 @@ class UniversalMesh {
     UMPageEntry _pages[UM_PAGE_CACHE];
     uint32_t    _pageVersion;
     uint32_t    _lastPageAnswerMs;
+    // Our page answer waits 300..700 ms: Wijks that heard the request relay it right away, and an answer sent at
+    // the same moment collides with that relay at the asker
+    uint8_t     _pendingPageTo[6];
+    uint32_t    _pendingPageDueMs;
+    bool        _pendingPage;
     uint8_t     _adminKey[UM_ADMIN_KEY_SIZE];
     bool        _hasAdminKey;
     uint32_t    _lastAdminCounter;

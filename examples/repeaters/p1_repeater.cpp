@@ -82,6 +82,16 @@ struct AdminState {
 } admin = {};
 uint8_t  adminPendingOp = 0;   // accepted, carried out once the confirmation is on the air
 uint32_t adminPendingMs = 0;
+// A status page / admin confirmation waiting to go out. The answer waits a moment: other Wijks that heard the request
+// relay it right away, and an answer sent at the same time collides with that relay at the asker (the relay is often
+// the stronger signal there) while the relaying Wijk, busy sending, cannot pick up the answer either.
+struct PendingPage {
+  bool     active;
+  uint32_t dueMs;
+  uint8_t  to[6];
+  char     text[UM_MAX_PAYLOAD_SIZE + 1];
+  size_t   len;
+} pendingPage = {};
 uint8_t hopsRunning = UM_REPEATER_MAX_HOPS;   // the router got this at start; a change applies after a restart
 
 struct Counters {
@@ -364,7 +374,9 @@ bool sendBeacon(uint8_t type) {
   ext.base.clientCount = 0;
   ext.base.uptimeSec = millis() / 1000UL;
   strncpy(ext.base.wijkName, cfgNow.name, sizeof ext.base.wijkName - 1);
-  ext.neighborCount = wijks.fillNeighborAds(ext.neighbors, myMac, 2);
+  uint8_t roles[UM_BEACON_MAX_NEIGHBORS];
+  ext.neighborCount = wijks.fillNeighborAds(ext.neighbors, myMac, 2, roles);
+  umPutNeighborRoles(reinterpret_cast<uint8_t*>(ext.neighbors), ext.neighborCount, roles);
 
   MeshPacketV2 pkt;
   umInitPacketV2(&pkt, publicCh.channelHash, nextMessageId(), myMac, BROADCAST, hopsRunning, type,
@@ -417,7 +429,8 @@ void handleBeacon(const MeshPacketV2& pkt, const uint8_t* payload, size_t len, i
           char name[13];
           memcpy(name, adv.wijkName, 12);
           name[12] = '\0';
-          wijks.upsertIndirectRoute(adv.wijkMac, via, total, name, now, rssi);
+          wijks.upsertIndirectRoute(adv.wijkMac, via, total, name, now, rssi,
+                                    umNeighborRole(ads, len - (size_t)(ads - payload), n, i));
         }
       }
     }
@@ -494,6 +507,27 @@ bool sendPageText(const uint8_t to[6], const char* text, size_t len) {
   return ok;
 }
 
+// Hold an answer for 300..700 ms (see PendingPage); a newer one replaces one still waiting
+void queuePage(const uint8_t to[6], const char* text, size_t len) {
+  if (len > UM_MAX_PAYLOAD_SIZE) len = UM_MAX_PAYLOAD_SIZE;
+  umMacCopy(pendingPage.to, to);
+  memcpy(pendingPage.text, text, len);
+  pendingPage.text[len] = '\0';
+  pendingPage.len = len;
+  pendingPage.dueMs = millis() + 300UL + (uint32_t)(micros() % 400UL);
+  pendingPage.active = true;
+}
+
+void pageTick(uint32_t now) {
+  if (!pendingPage.active || (int32_t)(now - pendingPage.dueMs) < 0) return;
+  pendingPage.active = false;
+  bool ok = sendPageText(pendingPage.to, pendingPage.text, pendingPage.len);
+  char to[18];
+  umMacToString(pendingPage.to, to);
+  Serial.printf("[PAGE] answer to %s: %s (%u bytes)\n", to, ok ? "queued" : "NOT queued (duty cycle?)",
+                (unsigned)pendingPage.len);
+}
+
 void answerPage(const MeshPacketV2& req) {
   uint32_t now = millis();
   if (!umMacEqual(req.targetWijkMac, myMac) || umMacIsZero(req.originWijkMac)) return;
@@ -501,11 +535,10 @@ void answerPage(const MeshPacketV2& req) {
   lastPageMs = now;
   char page[UM_MAX_PAYLOAD_SIZE + 1];
   size_t len = buildPage(page, sizeof page);
-  bool ok = sendPageText(req.originWijkMac, page, len);
-  char to[18];
-  umMacToString(req.originWijkMac, to);
-  Serial.printf("[PAGE] asked by %s: %s (%u bytes)\n", to, ok ? "answer queued" : "NOT queued (duty cycle?)",
-                (unsigned)len);
+  queuePage(req.originWijkMac, page, len);
+  char from[18];
+  umMacToString(req.originWijkMac, from);
+  Serial.printf("[PAGE] asked by %s\n", from);
 }
 
 // A signed admin command: check key, target and counter, confirm with a page, then act (loop: adminTick)
@@ -540,8 +573,8 @@ void handleAdmin(const MeshPacketV2& pkt, const uint8_t* plain, size_t len) {
                                         ? "%s: dfu accepted\nrestarting into Bluetooth update mode (advertises SCAP_DFU)"
                                         : "%s: reboot accepted\nrestarting",
                    cfgNow.name);
-  bool sent = n > 0 && sendPageText(pkt.originWijkMac, msg, (size_t)n);
-  Serial.printf("[ADMIN] %s from %s accepted%s\n", umAdminOpName(cmd.op), from, sent ? "" : " (confirmation not sent)");
+  if (n > 0) queuePage(pkt.originWijkMac, msg, (size_t)n);
+  Serial.printf("[ADMIN] %s from %s accepted\n", umAdminOpName(cmd.op), from);
   adminPendingOp = cmd.op;
   adminPendingMs = millis();
 }
@@ -550,7 +583,7 @@ void handleAdmin(const MeshPacketV2& pkt, const uint8_t* plain, size_t len) {
 void adminTick(uint32_t now) {
   if (!adminPendingOp) return;
   uint32_t waited = now - adminPendingMs;
-  if (waited < 1000 || (router.loraTxQueue().size() > 0 && waited < 10000)) return;
+  if (waited < 1000 || ((pendingPage.active || router.loraTxQueue().size() > 0) && waited < 10000)) return;
   uint8_t op = adminPendingOp;
   adminPendingOp = 0;
   Serial.println(op == UM_ADMIN_OP_DFU_BLE ? "[ADMIN] entering Bluetooth update mode" : "[ADMIN] restarting");
@@ -928,6 +961,7 @@ void loop() {
     sendBeacon(UM_PAYLOAD_WIJK_DISCOVERY_REQ);
   }
 
+  pageTick(now);
   batCalTick(now);
   adminTick(now);
   if (rxLedOff && (int32_t)(now - rxLedOff) >= 0) {
